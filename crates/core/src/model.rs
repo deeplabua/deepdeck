@@ -64,6 +64,9 @@ pub struct AgentView {
     pub tasks: Vec<Task>,
     /// Last thing the user said to this agent (not retracted).
     pub last_prompt: Option<String>,
+    /// `(sender, text)` of the last message from another agent, if it came
+    /// after `last_prompt`.
+    pub last_message: Option<(String, String)>,
     /// Recent prompts with their timestamps, oldest first (for `ddeck retract`).
     pub recent_prompts: Vec<(Timestamp, String)>,
     /// Recap of the last finished turn, kept across later states.

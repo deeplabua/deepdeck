@@ -15,6 +15,8 @@ use crate::event::{Event, EventBody, NoteType};
 pub enum HitKind {
     /// The user's message (as the hook saved it, cut to 200 characters).
     Prompt,
+    /// A message from another agent, as "sender: text".
+    Message,
     /// The agent's recap of a finished turn.
     Reply,
     Summary,
@@ -95,9 +97,14 @@ pub fn search(events: &[Event], terms: &[String]) -> Vec<Hit> {
     for e in events {
         match &e.body {
             EventBody::UserPrompt { text } => {
-                if !retracted.contains(&(e.session.as_deref(), e.ts)) {
+                if !retracted.contains(&(e.session.as_deref(), e.ts))
+                    && !crate::hooks::is_system_message(text)
+                {
                     push(&mut hits, e, HitKind::Prompt, text);
                 }
+            }
+            EventBody::AgentMessage { from, text } => {
+                push(&mut hits, e, HitKind::Message, &format!("{from}: {text}"));
             }
             EventBody::AgentStopped { recap: Some(text) } => {
                 push(&mut hits, e, HitKind::Reply, text);
@@ -333,6 +340,31 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn peer_messages_are_not_the_users_words() {
+        let events = vec![
+            ev(
+                0,
+                "a",
+                EventBody::AgentMessage {
+                    from: "recipe-box".into(),
+                    text: "dark mode done".into(),
+                },
+            ),
+            ev(
+                1,
+                "a",
+                EventBody::UserPrompt {
+                    text: "[Cross-session idle notice] \"dark\" is idle".into(),
+                },
+            ),
+        ];
+        let hits = search(&events, &terms("dark"));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].kind, HitKind::Message);
+        assert_eq!(hits[0].text, "recipe-box: dark mode done");
     }
 
     #[test]

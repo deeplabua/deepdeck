@@ -69,6 +69,15 @@ pub enum EventBody {
     #[serde(rename = "user.prompt")]
     UserPrompt { text: String },
 
+    /// `UserPromptSubmit` with a message from another agent, not from the user.
+    /// Up to 0.7.2 these were logged as `user.prompt`; [`parse_line`] converts them.
+    #[serde(rename = "agent.message")]
+    AgentMessage {
+        /// The sender's session name.
+        from: String,
+        text: String,
+    },
+
     /// `TaskCreate` / `TaskUpdate`: a point change to one task of the agent's plan.
     /// Fields that the tool call did not touch are `None`.
     #[serde(rename = "task.upsert")]
@@ -170,6 +179,7 @@ impl EventBody {
         match self {
             EventBody::AgentStarted { .. } => "agent.started",
             EventBody::UserPrompt { .. } => "user.prompt",
+            EventBody::AgentMessage { .. } => "agent.message",
             EventBody::TaskUpsert { .. } => "task.upsert",
             EventBody::PlanSnapshot { .. } => "plan.snapshot",
             EventBody::PromptRetract { .. } => "prompt.retract",
@@ -258,7 +268,13 @@ pub fn parse_line(line: &str) -> Option<Event> {
     if line.is_empty() {
         return None;
     }
-    serde_json::from_str(line).ok()
+    let mut event: Event = serde_json::from_str(line).ok()?;
+    if let EventBody::UserPrompt { text } = &event.body
+        && let Some((from, text)) = crate::hooks::peer_message(text)
+    {
+        event.body = EventBody::AgentMessage { from, text };
+    }
+    Some(event)
 }
 
 #[cfg(test)]
@@ -267,6 +283,36 @@ mod tests {
 
     fn ts() -> Timestamp {
         "2026-10-31T06:22:04Z".parse().unwrap()
+    }
+
+    #[test]
+    fn old_peer_messages_are_converted() {
+        let line = |text: &str| {
+            serde_json::json!({
+                "v": 1, "ts": "2026-12-19T09:28:15Z", "src": "claude", "session": "s",
+                "kind": "user.prompt", "data": {"text": text},
+            })
+            .to_string()
+        };
+        let body = |text: &str| parse_line(&line(text)).unwrap().body;
+        assert_eq!(
+            body(
+                "<cross-session-message from=\"uds:/tmp/cc-socks/4.sock\" from-name=\"recipe-box-06\" from-mode=\"prompting\"> Dark mode is comm…"
+            ),
+            EventBody::AgentMessage {
+                from: "recipe-box-06".into(),
+                text: "Dark mode is comm…".into(),
+            }
+        );
+        // Cut inside the tag: no text survived, but no tag is shown either.
+        assert_eq!(
+            body("<cross-session-message from=\"uds:/tmp/4.sock\" from-name=\"a very long na…"),
+            EventBody::AgentMessage {
+                from: "a very long na…".into(),
+                text: "…".into(),
+            }
+        );
+        assert_eq!(body("go"), EventBody::UserPrompt { text: "go".into() });
     }
 
     #[test]

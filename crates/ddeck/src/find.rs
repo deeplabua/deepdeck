@@ -125,6 +125,7 @@ fn home() -> Option<String> {
 pub fn kind_label(kind: HitKind) -> &'static str {
     match kind {
         HitKind::Prompt => "you",
+        HitKind::Message => "message",
         HitKind::Reply => "agent",
         HitKind::Summary => "summary",
         HitKind::Note(NoteType::Task) => "task",

@@ -59,11 +59,7 @@ pub fn parse_hook(raw: &[u8], now: Timestamp) -> Result<Option<HookEvent>, HookE
             source: str_field(obj, "source").unwrap_or("startup").to_owned(),
             herdr_pane: None,
         }),
-        "UserPromptSubmit" => str_field(obj, "prompt")
-            .filter(|p| !is_system_message(p))
-            .map(|p| EventBody::UserPrompt {
-                text: truncate_chars(&clean_prompt(p), PROMPT_MAX_CHARS),
-            }),
+        "UserPromptSubmit" => str_field(obj, "prompt").and_then(parse_prompt),
         "PostToolUse" => parse_tool_use(&v),
         "Notification" => parse_notification(&v),
         // SubagentStop is deliberately ignored: only the main agent's turn matters.
@@ -86,6 +82,20 @@ pub fn parse_hook(raw: &[u8], now: Timestamp) -> Result<Option<HookEvent>, HookE
 
 fn str_field<'a>(obj: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
     obj.get(key)?.as_str()
+}
+
+/// Who a `UserPromptSubmit` text is from: the user, another agent, or Claude Code
+/// itself (`None`).
+fn parse_prompt(prompt: &str) -> Option<EventBody> {
+    if let Some((from, text)) = peer_message(prompt) {
+        return Some(EventBody::AgentMessage {
+            from,
+            text: truncate_chars(&text, PROMPT_MAX_CHARS),
+        });
+    }
+    (!is_system_message(prompt)).then(|| EventBody::UserPrompt {
+        text: truncate_chars(&clean_prompt(prompt), PROMPT_MAX_CHARS),
+    })
 }
 
 fn parse_tool_use(v: &Value) -> Option<EventBody> {
@@ -218,14 +228,69 @@ fn sentences(text: &str) -> Vec<&str> {
 
 /// Tags Claude Code uses for messages it injects as a "prompt" itself
 /// (background task results, local command output). Not something the user said.
-const SYSTEM_TAGS: [&str; 6] = [
+const SYSTEM_TAGS: [&str; 8] = [
     "<task-notification>",
     "<system-reminder>",
     "<local-command-stdout>",
     "<local-command-stderr>",
     "<local-command-caveat>",
     "<bash-notification>",
+    // A subagent handing its result back to the main agent.
+    "<agent-message from=",
+    // "The session you wrote to is idle now."
+    "[Cross-session idle notice]",
 ];
+
+const PEER_TAG: &str = "<cross-session-message";
+/// Max characters of the sender's name: it shares a narrow line with the text.
+const PEER_NAME_MAX_CHARS: usize = 40;
+
+/// A message another agent sent to this one, as `(sender, text)`, without the
+/// `<cross-session-message …>` tag and the notes Claude Code adds around it.
+/// Accepts text cut in the middle: older versions logged the first 200
+/// characters with the tag.
+pub fn peer_message(prompt: &str) -> Option<(String, String)> {
+    let mut p = prompt.trim_start();
+    for wrapper in [
+        "<system-reminder>",
+        "Another Claude session sent a message:",
+    ] {
+        p = p.strip_prefix(wrapper).unwrap_or(p).trim_start();
+    }
+    let rest = p.strip_prefix(PEER_TAG)?;
+    if !rest.starts_with(|c: char| c.is_whitespace() || c == '>') {
+        return None;
+    }
+    // The tag ends at the first `>` outside quotes.
+    let mut quoted = false;
+    let end = rest.find(|c| {
+        quoted ^= c == '"';
+        c == '>' && !quoted
+    });
+    let (attrs, body) = match end {
+        Some(i) => (&rest[..i], &rest[i + 1..]),
+        None => (rest, "…"),
+    };
+    let from = attrs
+        .split_once(" from-name=\"")
+        .map(|(_, v)| v.split('"').next().unwrap_or(v))
+        .map(|v| {
+            collapse_ws(
+                &v.replace("&quot;", "\"")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&"),
+            )
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "agent".to_owned());
+    let body = body.split("</cross-session-message").next().unwrap_or(body);
+    let body = body.replace("<artifact-content-authored-by-others/>", " ");
+    Some((
+        truncate_chars(&from, PEER_NAME_MAX_CHARS),
+        clean_prompt(&body),
+    ))
+}
 
 /// True for a prompt Claude Code generated rather than the user typed.
 pub fn is_system_message(prompt: &str) -> bool {
@@ -329,6 +394,85 @@ mod tests {
         ));
         assert!(!is_system_message("why does <task-notification> show up?"));
         assert!(!is_system_message("<b>bold</b> please"));
+    }
+
+    fn prompt_body(prompt: &str) -> Option<EventBody> {
+        let raw = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit", "session_id": "s", "cwd": "/x", "prompt": prompt,
+        });
+        parse_hook(raw.to_string().as_bytes(), Timestamp::UNIX_EPOCH)
+            .unwrap()
+            .map(|h| h.event.body)
+    }
+
+    fn message(from: &str, text: &str) -> Option<EventBody> {
+        Some(EventBody::AgentMessage {
+            from: from.into(),
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn peer_messages_name_the_sender() {
+        let tagged = "<cross-session-message from=\"uds:/tmp/cc-socks/1.sock\" from-name=\"recipe-box-06\" from-mode=\"prompting\">\nDark mode is committed.\n\n<artifact-content-authored-by-others/>\n</cross-session-message>";
+        let want = message("recipe-box-06", "Dark mode is committed.");
+        assert_eq!(prompt_body(tagged), want);
+        let wrapped = format!(
+            "Another Claude session sent a message:\n{tagged}\n\nThis came from another Claude session."
+        );
+        assert_eq!(prompt_body(&wrapped), want);
+        assert_eq!(
+            prompt_body(&format!("<system-reminder>\n{wrapped}\n</system-reminder>")),
+            want
+        );
+        assert_eq!(
+            prompt_body(
+                "<cross-session-message from=\"x\" from-name=\"a > b &amp; c\">hi</cross-session-message>"
+            ),
+            message("a > b & c", "hi")
+        );
+        assert_eq!(
+            prompt_body("<cross-session-message from=\"bridge:s\">hi</cross-session-message>"),
+            message("agent", "hi")
+        );
+    }
+
+    #[test]
+    fn peer_message_is_cut_after_the_tag_is_removed() {
+        let long = format!(
+            "<cross-session-message from=\"uds:/tmp/1.sock\" from-name=\"x\">{}</cross-session-message>",
+            "a".repeat(500)
+        );
+        let Some(EventBody::AgentMessage { text, .. }) = prompt_body(&long) else {
+            panic!("not a message");
+        };
+        assert_eq!(text.chars().count(), PROMPT_MAX_CHARS);
+        assert!(text.starts_with("aaa"));
+    }
+
+    #[test]
+    fn idle_notices_and_subagent_results_are_not_prompts() {
+        for p in [
+            "[Cross-session idle notice] \"uds:/tmp/cc-socks/1.sock\", which you asked, is idle",
+            "<agent-message from=\"a13da591edf7b45f1\"> [Subagent hand-back] done",
+            "<system-reminder>Today is Monday</system-reminder>",
+        ] {
+            assert_eq!(prompt_body(p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn talking_about_the_tag_is_still_the_user() {
+        for p in [
+            "why does <cross-session-message from=\"x\"> show up?",
+            "<cross-session-messages> is a typo",
+            "<pasted_content id=\"1\"><cross-session-message from=\"x\">hi</pasted_content id=\"1\"> what is this?",
+        ] {
+            assert!(
+                matches!(prompt_body(p), Some(EventBody::UserPrompt { .. })),
+                "{p}"
+            );
+        }
     }
 
     #[test]

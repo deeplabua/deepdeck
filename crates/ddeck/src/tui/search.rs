@@ -159,6 +159,7 @@ fn mark(kind: search::HitKind, th: &Theme) -> (&'static str, ratatui::style::Sty
     use search::HitKind as K;
     match kind {
         K::Prompt => ("›", th.name()),
+        K::Message => ("‹", th.dim()),
         K::Reply => ("✓", th.done()),
         K::Summary => ("Σ", th.accent()),
         K::Note(NoteType::Question) => ("?", th.question()),

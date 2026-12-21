@@ -148,6 +148,14 @@ fn render_project(
             truncate_chars(prompt, 68)
         );
     }
+    if let Some((from, text)) = &agent.last_message {
+        let _ = writeln!(
+            out,
+            "  {} {}",
+            style.paint("90", &format!("{from}:")),
+            truncate_chars(text, 68)
+        );
+    }
     if let Some(recap) = &agent.last_recap {
         let _ = writeln!(
             out,

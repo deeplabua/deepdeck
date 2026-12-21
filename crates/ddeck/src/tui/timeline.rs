@@ -107,6 +107,10 @@ pub fn layout_timeline(
                         ..entry("›", th.name(), deepdeck_core::hooks::clean_prompt(text))
                     })
                 }
+                EventBody::AgentMessage { from, text } => {
+                    hide_recap.insert(session, false);
+                    Some(entry("‹", th.dim(), format!("{from}: {text}")))
+                }
                 EventBody::AgentStopped { .. }
                     if hide_recap.insert(session, false) == Some(true) =>
                 {
@@ -466,5 +470,49 @@ mod tests {
                 .map(plain)
                 .collect();
         assert_eq!(empty, [format!(" {}", EN.tl_empty)]);
+    }
+
+    #[test]
+    fn peer_messages_show_the_sender_and_no_tag() {
+        let tagged =
+            "<cross-session-message from=\"uds:/tmp/1.sock\" from-name=\"pomodoro\"> v0.2 is out";
+        // As an old log line: the reader converts it.
+        let mut old = serde_json::to_value(ev(
+            at(10, 1),
+            "a",
+            EventBody::UserPrompt { text: "x".into() },
+        ))
+        .unwrap();
+        old["data"]["text"] = tagged.into();
+        let events = [
+            ev(
+                at(10, 0),
+                "a",
+                EventBody::UserPrompt {
+                    text: "dark mode".into(),
+                },
+            ),
+            deepdeck_core::event::parse_line(&old.to_string()).unwrap(),
+        ];
+        let deck = ProjectMeta::for_root(Path::new("/p/DeepDeck"));
+        let lines: Vec<String> = layout_timeline(
+            &[(&deck, events.as_slice())],
+            at(10, 5),
+            &TimeZone::UTC,
+            60,
+            None,
+            &EN,
+            &Theme { color: false },
+        )
+        .iter()
+        .map(plain)
+        .collect();
+        assert_eq!(
+            lines,
+            [
+                " 10:01 DeepDeck ‹ pomodoro: v0.2 is out",
+                " 10:00 DeepDeck › dark mode",
+            ]
+        );
     }
 }

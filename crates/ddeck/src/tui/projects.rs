@@ -30,6 +30,8 @@ pub enum Item {
     /// A plan step: project, session, task id.
     Task(ProjectId, String, String),
     Prompt(ProjectId),
+    /// The last message from another agent.
+    Message(ProjectId),
     Recap(ProjectId),
     /// A project roadmap step, 1-based.
     Roadmap(ProjectId, usize),
@@ -45,6 +47,7 @@ impl Item {
             | Item::Waiting(p)
             | Item::Task(p, ..)
             | Item::Prompt(p)
+            | Item::Message(p)
             | Item::Recap(p)
             | Item::Roadmap(p, _)
             | Item::Command(p, _)
@@ -205,6 +208,7 @@ fn is_quiet(p: &ProjectView) -> bool {
             matches!(a.state, AgentState::Idle { .. } | AgentState::Ended { .. })
                 && a.tasks.is_empty()
                 && a.last_prompt.is_none()
+                && a.last_message.is_none()
                 && a.last_recap.is_none()
         })
 }
@@ -252,6 +256,7 @@ pub fn item_text(p: &ProjectView, item: &Item, t: &Strings) -> Option<String> {
             .find(|task| &task.id == id)
             .map(|task| task.subject.clone()),
         Item::Prompt(_) => head?.last_prompt.clone(),
+        Item::Message(_) => head?.last_message.as_ref().map(|(_, text)| text.clone()),
         Item::Recap(_) => resting_line(p, head?, t).map(|(_, text)| text.to_owned()),
         Item::Roadmap(_, n) => p.roadmap.get(n.checked_sub(1)?).map(|s| s.subject.clone()),
         // A handoff with a command copies the command: that is what gets pasted.
@@ -419,6 +424,19 @@ fn project_block(
                     Span::styled(format!("{} ", t.you), th.dim()),
                 ],
                 prompt,
+                Style::new(),
+                None,
+                width,
+            );
+        }
+        if let Some((from, text)) = &agent.last_message {
+            item_lines(
+                r,
+                Item::Message(p.meta.id.clone()),
+                view,
+                th,
+                vec![Span::raw("  "), Span::styled(format!("{from}: "), th.dim())],
+                text,
                 Style::new(),
                 None,
                 width,
@@ -715,6 +733,31 @@ mod tests {
         };
         let r = layout_projects(board, at(4), w, &view, &EN, &Theme { color: false });
         (r.lines.iter().map(plain).collect(), r)
+    }
+
+    #[test]
+    fn a_peer_message_has_its_own_line() {
+        let events = vec![
+            claude(
+                0,
+                EventBody::UserPrompt {
+                    text: "add dark mode".into(),
+                },
+            ),
+            claude(
+                1,
+                EventBody::AgentMessage {
+                    from: "pomodoro-cli".into(),
+                    text: "v0.2 is out".into(),
+                },
+            ),
+        ];
+        let b = fold([(ProjectMeta::for_root(Path::new("/p/recipe-box")), events)]);
+        let (lines, _) = render(&b, 60, None);
+        assert_eq!(
+            lines[1..],
+            ["   you: add dark mode", "   pomodoro-cli: v0.2 is out"]
+        );
     }
 
     #[test]

@@ -19,7 +19,7 @@ in a narrow side panel and shows, across all your projects:
 
 Everything stays on your machine. No network, no telemetry, one static binary.
 
-> **Status:** early (v0.2). Works with Claude Code on macOS and Linux; Windows builds are provided
+> **Status:** early (v0.7). Works with Claude Code on macOS and Linux; Windows builds are provided
 > but not yet tested with Claude Code.
 
 ```

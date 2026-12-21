@@ -4,6 +4,15 @@ All notable changes to DeepDeck are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.7.3 — 2026-12-21
+
+### Fixed
+
+- A message from another agent is no longer shown as yours. The board, the timeline and `ddeck find` name the
+  session that sent it and show its text without the `<cross-session-message …>` tag; "you:" stays on the last
+  thing you said. Messages already in the log are shown the same way.
+- Notices that another session is idle and results handed back by subagents no longer appear as your messages.
+
 ## 0.7.2 — 2026-11-15
 
 ### Fixed

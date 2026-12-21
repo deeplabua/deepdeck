@@ -186,6 +186,7 @@ fn agent_mut<'a>(agents: &'a mut Vec<AgentView>, session: &str, e: &Event) -> &'
         state: AgentState::Idle { since: e.ts },
         tasks: Vec::new(),
         last_prompt: None,
+        last_message: None,
         recent_prompts: Vec::new(),
         last_recap: None,
         summary: None,
@@ -214,6 +215,11 @@ fn apply_agent(agent: &mut AgentView, body: &EventBody, e: &Event) {
                 agent.recent_prompts.remove(0);
             }
             agent.last_prompt = Some(text);
+            agent.last_message = None;
+            agent.state = AgentState::Working { since: ts };
+        }
+        EventBody::AgentMessage { from, text } => {
+            agent.last_message = Some((from.clone(), text.clone()));
             agent.state = AgentState::Working { since: ts };
         }
         EventBody::TaskUpsert {
@@ -423,6 +429,35 @@ mod tests {
         let events = vec![ev(0, "a", snap(&["a", "b", "c"])), ev(1, "a", snap(&["d"]))];
         let p = fold_project(meta("x"), &events);
         assert_eq!(p.agents[0].tasks.len(), 1);
+    }
+
+    #[test]
+    fn a_peer_message_does_not_replace_the_users_prompt() {
+        let prompt = |min, text: &str| ev(min, "a", EventBody::UserPrompt { text: text.into() });
+        let mut events = vec![
+            prompt(0, "add dark mode"),
+            ev(1, "a", EventBody::AgentStopped { recap: None }),
+            ev(
+                2,
+                "a",
+                EventBody::AgentMessage {
+                    from: "pomodoro".into(),
+                    text: "v0.2 is out".into(),
+                },
+            ),
+        ];
+        let a = fold_project(meta("x"), &events).agents.remove(0);
+        assert_eq!(a.last_prompt.as_deref(), Some("add dark mode"));
+        assert_eq!(a.recent_prompts.len(), 1);
+        assert_eq!(
+            a.last_message,
+            Some(("pomodoro".into(), "v0.2 is out".into()))
+        );
+        assert_eq!(a.state, AgentState::Working { since: at(2) });
+        events.push(prompt(3, "thanks"));
+        let a = fold_project(meta("x"), &events).agents.remove(0);
+        assert_eq!(a.last_prompt.as_deref(), Some("thanks"));
+        assert_eq!(a.last_message, None);
     }
 
     #[test]
