@@ -6,6 +6,7 @@
 mod app;
 mod inbox;
 mod input;
+mod nav;
 mod projects;
 mod search;
 mod select;
@@ -48,7 +49,7 @@ const MESSAGE_FOR: Duration = Duration::from_secs(4);
 
 pub fn run(paths: Paths, settings_path: &Path) -> Result<()> {
     let hooks_installed = install::load_settings(settings_path)
-        .map(|(_, v)| install::installed(&v).iter().all(|(_, c)| c.is_some()))
+        .map(|(_, v)| install::installed(&v).iter().any(|(_, c)| c.is_some()))
         .unwrap_or(false);
     // Housekeeping before the first read: old sessions and closed notes move
     // to `archive/`, so the logs the board folds stay small.
@@ -345,12 +346,22 @@ fn draw(
     t: &Strings,
     th: &Theme,
 ) {
+    let keys = footer_keys(app, t);
+    let footer_rows = if plain_footer(app, message) {
+        // Keys that do not fit in one row take a second one, if there is room.
+        let rows = key_rows(app, &keys, usize::from(f.area().width), t, th).len();
+        u16::try_from(rows)
+            .unwrap_or(1)
+            .min(if f.area().height < 16 { 1 } else { 2 })
+    } else {
+        1
+    };
     let notice_rows = u16::try_from(app.notices.len()).unwrap_or(0);
     let [header, body, notices, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(notice_rows),
-        Constraint::Length(1),
+        Constraint::Length(footer_rows),
     ])
     .areas(f.area());
     let lines: Vec<Line<'_>> = app
@@ -369,6 +380,8 @@ fn draw(
     f.render_widget(Paragraph::new(lines), notices);
     app.notice_top = notices.y;
     draw_header(f, header, app, t, th);
+    app.nav_hits.clear();
+    app.body_left = 0;
     if app.search.is_some() {
         draw_search(f, body, app, t, th);
         draw_footer(f, footer, app, message, t, th);
@@ -397,6 +410,7 @@ fn draw(
                 let view = View {
                     selected: app.selected.as_ref(),
                     open: &app.open,
+                    collapsed: false,
                 };
                 inbox::layout_inbox(&app.shown(), now, body.width, &view, t, th)
             };
@@ -437,7 +451,7 @@ fn draw_header(f: &mut Frame<'_>, area: Rect, app: &mut App, t: &Strings, th: &T
     let line = header_line(
         app.screen,
         inbox::inbox_count(&app.board),
-        app.board.waiting_count(),
+        (app.board.waiting_count(), app.board.finished_count()),
         usize::from(area.width),
         t,
         th,
@@ -471,18 +485,24 @@ fn tab_areas(line: &Line<'_>, x0: u16) -> Vec<(Screen, std::ops::Range<u16>)> {
     out
 }
 
-/// Title, tabs, inbox count and the "waiting" badge — shortened step by step
+/// Title, tabs, inbox count and the badge ("? 2  ● 5": blocked, finished) — shortened step by step
 /// until it fits: inactive tabs become bare numbers, then the title goes.
 fn header_line(
     screen: Screen,
     inbox: usize,
-    waiting: usize,
+    (waiting, finished): (usize, usize),
     width: usize,
     t: &Strings,
     th: &Theme,
 ) -> Line<'static> {
-    let badge = (waiting > 0).then(|| format!("● {waiting} "));
-    let badge_w = badge.as_deref().map_or(0, text::width);
+    let mut badge = Vec::new();
+    if waiting > 0 {
+        badge.push(Span::styled(format!("? {waiting} "), th.waiting()));
+    }
+    if finished > 0 {
+        badge.push(Span::styled(format!(" ● {finished} "), th.finished()));
+    }
+    let badge_w: usize = badge.iter().map(|s| text::width(&s.content)).sum();
     for (title, labels) in [(true, true), (true, false), (false, false)] {
         let mut spans = Vec::new();
         if title {
@@ -507,9 +527,9 @@ fn header_line(
         }
         let used: usize = spans.iter().map(|s| text::width(&s.content)).sum();
         if used + badge_w <= width || !title && !labels {
-            if let Some(b) = &badge {
+            if !badge.is_empty() {
                 spans.push(Span::raw(" ".repeat(width.saturating_sub(used + badge_w))));
-                spans.push(Span::styled(b.clone(), th.waiting()));
+                spans.extend(badge);
             }
             return Line::from(spans);
         }
@@ -537,20 +557,99 @@ fn draw_projects(
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
+    let area = draw_nav(f, area, app, now, t, th);
     let r = {
         let view = View {
             selected: app.selected.as_ref(),
             open: &app.open,
+            collapsed: app.collapsed.is_some(),
         };
         layout_projects(&app.shown(), now, area.width, &view, t, th)
     };
     show_selectable(f, area, app, r);
 }
 
+/// Project names above the list, or beside it in a wide window; returns what is
+/// left for the list. Not for a single project: there is nothing to find.
+fn draw_nav(
+    f: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    now: Timestamp,
+    t: &Strings,
+    th: &Theme,
+) -> Rect {
+    let entries = nav::entries(&app.board, now, th);
+    let narrowed = app.shown().projects.len() < 2;
+    if narrowed || entries.len() < 2 || area.height < 12 {
+        return area;
+    }
+    let others = app.board.projects.len() - entries.len();
+    // While typing after `p`, the match is highlighted instead of the cursor.
+    let selected = app.jump_target().or_else(|| app.selected_project());
+    let (nav, at, rest) = if area.width >= nav::WIDE {
+        let [side, border, rest] = Layout::horizontal([
+            Constraint::Length(nav::COLUMN),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        let line = vec![Line::styled("│", th.dim()); usize::from(area.height)];
+        f.render_widget(Paragraph::new(line), border);
+        let nav = nav::column(
+            &entries,
+            others,
+            selected.as_ref(),
+            now,
+            usize::from(side.width),
+            usize::from(side.height),
+            t,
+            th,
+        );
+        app.body_left = rest.x;
+        (nav, side, rest)
+    } else {
+        let nav = nav::strip(
+            &entries,
+            others,
+            selected.as_ref(),
+            usize::from(area.width),
+            th,
+        );
+        let rows = u16::try_from(nav.lines.len()).unwrap_or(1);
+        let [top, rest] =
+            Layout::vertical([Constraint::Length(rows), Constraint::Min(1)]).areas(area);
+        (nav, top, rest)
+    };
+    app.nav_hits = nav
+        .hits
+        .into_iter()
+        .map(|(r, id)| (Rect::new(at.x + r.x, at.y + r.y, r.width, r.height), id))
+        .collect();
+    f.render_widget(Paragraph::new(nav.lines), at);
+    rest
+}
+
 /// Render a screen with a cursor (Projects, Inbox), scrolled so that the
 /// selected row and the line after it are visible.
 fn show_selectable(f: &mut Frame<'_>, area: Rect, app: &mut App, r: projects::Rendered) {
     let rows = r.items;
+    // Projects fold and unfold as the cursor moves: the selected line keeps its
+    // place on the screen, the list moves around it.
+    let find = |rows: &[(projects::Item, usize)]| {
+        let item = app.selected.as_ref()?;
+        rows.iter().find(|(i, _)| i == item).map(|(_, y)| *y)
+    };
+    if let (Some(old), Some(new)) = (find(&app.rows), find(&rows))
+        && (app.scroll..app.scroll + usize::from(area.height)).contains(&old)
+    {
+        app.scroll = new.saturating_sub(old - app.scroll);
+    }
+    if std::mem::take(&mut app.to_top)
+        && let Some(row) = find(&rows)
+    {
+        app.scroll = row;
+    }
     app.rows = rows.clone();
     app.copy_rows = r.copy_rows;
     app.fold_rows = r.fold_rows;
@@ -641,17 +740,20 @@ fn draw_footer(
         );
         return;
     }
-    let mut spans = vec![Span::raw(" ")];
-    let mut used = 1;
-    if let Some(name) = app
-        .only
-        .as_ref()
-        .and_then(|id| app.board.projects.iter().find(|p| &p.meta.id == id))
-        .map(|p| p.meta.name.clone())
-    {
-        let label = format!("{}  ", (t.only)(&name));
-        used += text::width(&label);
-        spans.push(Span::styled(label, th.accent()));
+    if let Some(typed) = &app.jump {
+        let name = app
+            .jump_target()
+            .and_then(|id| app.board.projects.iter().find(|p| p.meta.id == id))
+            .map_or("", |p| p.meta.name.as_str());
+        let label = format!(" {}: {typed}", t.project);
+        let x = area.x.saturating_add(to_u16(text::width(&label)));
+        let line = Line::from(vec![
+            Span::styled(label, th.accent()),
+            Span::styled(format!("  → {name}"), th.dim()),
+        ]);
+        f.render_widget(Paragraph::new(line), area);
+        f.set_cursor_position(Position::new(x.min(area.right().saturating_sub(1)), area.y));
+        return;
     }
     if let Some(s) = &app.search
         && s.typing
@@ -662,6 +764,23 @@ fn draw_footer(
         );
         return;
     }
+    let rows = key_rows(app, &footer_keys(app, t), width, t, th);
+    f.render_widget(Paragraph::new(rows), area);
+}
+
+fn to_u16(n: usize) -> u16 {
+    u16::try_from(n).unwrap_or(u16::MAX)
+}
+
+/// The footer lists keys: nothing is being typed and there is no message.
+fn plain_footer(app: &App, message: Option<&str>) -> bool {
+    message.is_none()
+        && app.input.is_none()
+        && app.jump.is_none()
+        && !app.search.as_ref().is_some_and(|s| s.typing)
+}
+
+fn footer_keys(app: &App, t: &Strings) -> Vec<(&'static str, &'static str)> {
     let keys = match app.screen {
         _ if app.search.is_some() => t.keys_search,
         Screen::Projects => t.keys,
@@ -670,16 +789,47 @@ fn draw_footer(
     };
     // `o` jumps to an agent's herdr pane: only worth a hint inside herdr.
     let herdr = crate::herdr::available();
-    for (k, label) in keys.iter().filter(|(k, _)| herdr || *k != "o") {
-        let w = text::width(k) + 1 + text::width(label) + 2;
-        if used + w > width {
-            break;
-        }
-        used += w;
-        spans.push(Span::styled(*k, th.name()));
-        spans.push(Span::styled(format!(" {label}  "), th.dim()));
+    keys.iter()
+        .filter(|(k, _)| herdr || *k != "o")
+        .copied()
+        .collect()
+}
+
+/// Key hints in one row, or two when they do not fit; the rest is left out.
+fn key_rows(
+    app: &App,
+    keys: &[(&'static str, &'static str)],
+    width: usize,
+    t: &Strings,
+    th: &Theme,
+) -> Vec<Line<'static>> {
+    let mut rows = vec![vec![Span::raw(" ")]];
+    let mut used = 1;
+    if let Some(p) = app
+        .only
+        .as_ref()
+        .and_then(|id| app.board.projects.iter().find(|p| &p.meta.id == id))
+    {
+        let label = format!("{}  ", (t.only)(&p.meta.name));
+        used += text::width(&label);
+        rows[0].push(Span::styled(label, th.accent()));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    for (k, label) in keys {
+        // The two spaces after a hint may hang over the edge.
+        let w = text::width(k) + 1 + text::width(label);
+        if used + w > width {
+            if rows.len() == 2 {
+                break;
+            }
+            rows.push(vec![Span::raw(" ")]);
+            used = 1;
+        }
+        used += w + 2;
+        let row = rows.last_mut().expect("never empty");
+        row.push(Span::styled(*k, th.name()));
+        row.push(Span::styled(format!(" {label}  "), th.dim()));
+    }
+    rows.into_iter().map(Line::from).collect()
 }
 
 fn fit_hint(hint: &str, width: usize) -> String {
@@ -745,7 +895,7 @@ mod tests {
     #[test]
     fn tabs_are_clickable() {
         let th = Theme { color: false };
-        let tabs = tab_areas(&header_line(Screen::Projects, 2, 0, 60, &EN, &th), 0);
+        let tabs = tab_areas(&header_line(Screen::Projects, 2, (0, 0), 60, &EN, &th), 0);
         let screens: Vec<_> = tabs.iter().map(|(s, _)| *s).collect();
         assert_eq!(screens, [Screen::Projects, Screen::Timeline, Screen::Inbox]);
         assert_eq!(tabs[0].1, 10..22, "' 1 Projects ' after ' DeepDeck '");
@@ -760,23 +910,36 @@ mod tests {
                 .map(|s| s.content.as_ref())
                 .collect::<String>()
         };
-        let full = plain(&header_line(Screen::Projects, 2, 1, 60, &EN, &th));
+        let full = plain(&header_line(Screen::Projects, 2, (1, 5), 60, &EN, &th));
         assert!(
             full.starts_with(" DeepDeck  1 Projects  2 Timeline  3 Inbox 2 "),
             "{full}"
         );
         assert!(
-            full.ends_with(" ● 1 ") && text::width(&full) == 60,
+            full.ends_with(" ? 1  ● 5 ") && text::width(&full) == 60,
             "{full}"
         );
-        let mid = plain(&header_line(Screen::Timeline, 2, 1, 40, &EN, &th));
+        let mid = plain(&header_line(Screen::Timeline, 2, (1, 0), 40, &EN, &th));
         assert!(
             mid.starts_with(" DeepDeck  1  2 Timeline  3 2 ") && text::width(&mid) == 40,
             "{mid}"
         );
         assert_eq!(
-            plain(&header_line(Screen::Projects, 0, 0, 22, &EN, &th)),
+            plain(&header_line(Screen::Projects, 0, (0, 0), 22, &EN, &th)),
             " 1 Projects  2  3 "
         );
+    }
+
+    #[test]
+    fn key_hints_take_a_second_row_when_narrow() {
+        let app = App::new(deepdeck_core::Board::default(), true);
+        let th = Theme { color: false };
+        let rows = |w| key_rows(&app, EN.keys, w, &EN, &th);
+        assert_eq!(rows(200).len(), 1);
+        let two = rows(80);
+        assert_eq!(two.len(), 2);
+        let all: usize = two.iter().map(|l| l.spans.len()).sum();
+        assert_eq!(all, 2 + EN.keys.len() * 2, "every key is there");
+        assert_eq!(rows(20).len(), 2, "never a third row");
     }
 }

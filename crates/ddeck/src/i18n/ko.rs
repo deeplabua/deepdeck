@@ -40,6 +40,7 @@ pub const KO: Strings = Strings {
     kind_idea: "아이디어",
     kind_handoff: "내 차례",
     input_hint: "tab 프로젝트 · ↵ 저장 · esc 취소",
+    project: "프로젝트",
     edit_label: "편집",
     copied: |how| format!("복사됨 · {how}"),
     sorted: |order| match order {
@@ -48,6 +49,7 @@ pub const KO: Strings = Strings {
     },
     notice: |n| match n {
         Notice::NewVersion(v, cmd) => format!("↑ DeepDeck {v} 출시 — {cmd}"),
+        Notice::NewHooks => "새 훅이 있습니다 — ddeck setup을 실행하세요".to_owned(),
         Notice::Setup { installed: Some(v) } => format!(
             "에이전트 지침은 v{v}, 이 ddeck은 v{} — ddeck setup을 실행하세요",
             crate::setup::BLOCK_VERSION
@@ -62,6 +64,8 @@ pub const KO: Strings = Strings {
     keys: &[
         ("o", "에이전트"),
         ("y", "복사"),
+        ("p", "프로젝트"),
+        ("c", "접기"),
         ("/", "검색"),
         ("s", "정렬"),
         ("f", "필터"),
@@ -130,7 +134,7 @@ pub const KO: Strings = Strings {
         "실행:  ddeck setup --dry-run   — 변경 사항 보기",
         "       ddeck setup             — 적용하기",
         "",
-        "~/.claude/settings.json에 훅 6개, ~/.claude/CLAUDE.md에 짧은",
+        "~/.claude/settings.json에 훅 7개, ~/.claude/CLAUDE.md에 짧은",
         "블록을 추가해 에이전트가 계획을 게시하게 합니다.",
         "먼저 백업하며, 다른 훅과 텍스트는 그대로 둡니다.",
     ],

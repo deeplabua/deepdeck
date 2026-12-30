@@ -40,6 +40,8 @@ pub enum Notice {
     NewVersion(String, String),
     /// The agent instructions are missing or older: `ddeck setup`.
     Setup { installed: Option<u32> },
+    /// This version uses hooks that are not installed yet: `ddeck setup`.
+    NewHooks,
 }
 
 /// Everything worth telling right now. Reads a few small files; call it at
@@ -62,6 +64,11 @@ pub fn notices(hooks_installed: bool) -> Vec<Notice> {
             .and_then(|t| crate::setup::installed_version(&t));
         if installed.is_none_or(|v| v < crate::setup::BLOCK_VERSION) {
             out.push(Notice::Setup { installed });
+        } else if crate::install::default_settings_path()
+            .and_then(|p| crate::install::load_settings(&p))
+            .is_ok_and(|(_, s)| crate::install::incomplete(&s))
+        {
+            out.push(Notice::NewHooks);
         }
     }
     out
@@ -132,7 +139,7 @@ pub fn for_terminal() -> String {
 pub fn command(n: &Notice) -> String {
     match n {
         Notice::NewVersion(_, cmd) => cmd.clone(),
-        Notice::Setup { .. } => "ddeck setup".to_owned(),
+        Notice::Setup { .. } | Notice::NewHooks => "ddeck setup".to_owned(),
     }
 }
 

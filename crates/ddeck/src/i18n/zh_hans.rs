@@ -40,6 +40,7 @@ pub const ZH_HANS: Strings = Strings {
     kind_idea: "想法",
     kind_handoff: "由你来做",
     input_hint: "tab 项目 · ↵ 保存 · esc 取消",
+    project: "项目",
     edit_label: "编辑",
     copied: |how| format!("已复制 · {how}"),
     sorted: |order| match order {
@@ -48,6 +49,7 @@ pub const ZH_HANS: Strings = Strings {
     },
     notice: |n| match n {
         Notice::NewVersion(v, cmd) => format!("↑ DeepDeck {v} 已发布 — {cmd}"),
+        Notice::NewHooks => "有新的钩子 — 请运行 ddeck setup".to_owned(),
         Notice::Setup { installed: Some(v) } => format!(
             "代理指令为 v{v}，此 ddeck 为 v{} — 请运行 ddeck setup",
             crate::setup::BLOCK_VERSION
@@ -62,6 +64,8 @@ pub const ZH_HANS: Strings = Strings {
     keys: &[
         ("o", "代理"),
         ("y", "复制"),
+        ("p", "项目"),
+        ("c", "折叠"),
         ("/", "搜索"),
         ("s", "排序"),
         ("f", "筛选"),
@@ -130,7 +134,7 @@ pub const ZH_HANS: Strings = Strings {
         "运行:  ddeck setup --dry-run   — 查看更改",
         "       ddeck setup             — 应用更改",
         "",
-        "将在 ~/.claude/settings.json 中添加六个钩子，并在",
+        "将在 ~/.claude/settings.json 中添加七个钩子，并在",
         "~/.claude/CLAUDE.md 中添加一小段，让代理发布计划。",
         "先做备份；其他钩子和文本保持不变。",
     ],

@@ -10,7 +10,8 @@
 once — in herdr panes, tmux windows or a row of tabs. It lives
 in a narrow side panel and shows, across all your projects:
 
-- **who is waiting for you** — an agent stopped on a permission prompt or a question;
+- **who is waiting for you** — an agent stopped on a permission prompt or a question (and, apart from them, who is
+  done and waits for a new task);
 - **each agent's plan** and how far along it is;
 - **the project roadmap** — what comes after the current request;
 - **open questions and ideas** — the ones you postponed, and the ones the agents raised;
@@ -19,17 +20,18 @@ in a narrow side panel and shows, across all your projects:
 
 Everything stays on your machine. No network, no telemetry, one static binary.
 
-> **Status:** early (v0.7). Works with Claude Code on macOS and Linux; Windows builds are provided
+> **Status:** early (v0.8). Works with Claude Code on macOS and Linux; Windows builds are provided
 > but not yet tested with Claude Code.
 
 ```
- Projects  Timeline  Inbox 2                        2 waiting
-● api-server         waiting for you · 3m
-  Claude needs your permission to use Bash
-  plan 2/4 → Migrate the session table
-  you: add a created_at index and backfill it
-● web-app            waiting for you · 12m
-  Claude is waiting for your input
+ DeepDeck  1 Projects  2 Timeline  3 Inbox 2      ? 1  ● 1
+ ? api-server  ◐ cli-tool  ● web-app 2  +1
+────────────────────────────────────────────────────────────
+ ? api-server                          waiting for you · 3m
+   Claude needs your permission                       ?1 ◆3
+ ● web-app                            +1 session done · 12m
+   Dark mode is in; the settings page is next.           ◆2
+
 ◐ cli-tool           working · 1m
   plan 3/5 → Wire the new flag into the parser
     ✓ Read the current parser
@@ -42,7 +44,8 @@ Everything stays on your machine. No network, no telemetry, one static binary.
     ◆ Shell completions for zsh and fish
     ◆ Cache the remote index between runs
   last session: Added --since; left: tests and docs.
-  docs-site          idle 2h · 1 question
+ ○ docs-site                                      ended · 2h
+   Search index rebuilt.                                 ?1
 ```
 
 ## Install
@@ -82,7 +85,7 @@ ddeck setup
 `setup` does two things, each shown as a diff first, each with a backup of the file it edits:
 
 1. **Adds hooks to `~/.claude/settings.json`** — `SessionStart`, `UserPromptSubmit`, `Notification`,
-   `Stop`, `SessionEnd` (and `PostToolUse` for task tools). Each one runs `ddeck hook`, which appends one
+   `Stop`, `SessionEnd` (and `PreToolUse` / `PostToolUse` for the agent's questions and task tools). Each one runs `ddeck hook`, which appends one
    line to a log and exits: a few milliseconds, always exit code 0, nothing on stdout. Hooks from other
    tools are left alone, and running `setup` again adds nothing twice.
 2. **Adds a short block to `~/.claude/CLAUDE.md`** (between `<!-- ddeck:begin -->` and
@@ -101,7 +104,8 @@ To undo: `ddeck uninstall` removes our hooks and the block, and nothing else.
 Run `ddeck` in a side panel (60 columns is plenty). Three screens:
 
 - **Projects** — every active project: agents and their state, the plan, the roadmap, questions, ideas
-  and tasks. Idle projects with nothing open share one compact line; after 12 quiet hours a project
+  and tasks. A project is two lines until the cursor is in it. Names of the projects with a live agent stand under
+  the header (in a column at the left from 100 columns on). Idle projects with nothing open share one compact line; after 12 quiet hours a project
   drops off unless it still has open items.
 - **Timeline** — your prompts and the agents' short answers, newest first, across projects or just one.
 - **Inbox** — what needs you: waiting agents, your part (checks and commands agents handed to you) and
@@ -118,10 +122,13 @@ Run `ddeck` in a side panel (60 columns is plenty). Three screens:
 | `s` | Projects by name (default, they stay put) / by attention (waiting first); remembered |
 | `a` `?` `i` | Add a task, question or idea |
 | `e` / `d` | Edit / delete |
+| `p` | Go to a project: type a few letters of its name, `↵` |
+| `c` | Fold every project / unfold them again |
 | `f` | One project / all — on every screen (the selected project) |
 | `q` | Quit |
 
-The mouse works too: click to select, click again to expand, scroll the wheel, click a tab. Drag to select
+The mouse works too: click to select, click again to expand, scroll the wheel, click a tab. Click a
+project's name under the header to go to it, click it again to see only that project. Drag to select
 text — it is copied when you let go (the board holds the mouse, so the terminal's own selection is off);
 `y` copies the selected line in full, including what is cut off on screen.
 

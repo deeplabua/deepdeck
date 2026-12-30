@@ -52,7 +52,9 @@ pub fn layout_inbox(
         .projects
         .iter()
         .filter_map(|p| match &p.headline()?.state {
-            AgentState::Waiting { since, text } => Some((p, *since, text)),
+            s @ AgentState::Waiting { since, text, .. } if s.is_blocked() => {
+                Some((p, *since, text))
+            }
             _ => None,
         })
         .collect();
@@ -64,7 +66,7 @@ pub fn layout_inbox(
             r.items.push((item, r.lines.len()));
             let ago = (t.ago)(now.duration_since(since).as_secs());
             r.lines.push(row(
-                vec![gutter(sel, th), Span::styled("● ", th.waiting())],
+                vec![gutter(sel, th), Span::styled("? ", th.waiting())],
                 &p.meta.name,
                 th.name(),
                 Some(Span::styled(ago, th.waiting())),
@@ -190,6 +192,7 @@ mod tests {
             &View {
                 selected: None,
                 open: &Default::default(),
+                collapsed: false,
             },
             &EN,
             &Theme { color: false },
@@ -199,7 +202,7 @@ mod tests {
             lines,
             [
                 " WAITING FOR YOU · 1",
-                " ● DeepVault                                    3m",
+                " ? DeepVault                                    3m",
                 "   Claude needs your permission",
                 "",
                 " OPEN QUESTIONS · 2",
@@ -250,6 +253,7 @@ mod tests {
             &View {
                 selected: None,
                 open: &Default::default(),
+                collapsed: false,
             },
             &EN,
             &Theme { color: false },
@@ -295,6 +299,7 @@ mod tests {
             &View {
                 selected: None,
                 open: &Default::default(),
+                collapsed: false,
             },
             &EN,
             &Theme { color: false },
@@ -324,6 +329,7 @@ mod tests {
             &View {
                 selected: None,
                 open: &Default::default(),
+                collapsed: false,
             },
             &EN,
             &Theme { color: false },

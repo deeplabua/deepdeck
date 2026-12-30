@@ -98,6 +98,10 @@ fn render_project(
     };
     let ago = (t.ago)(now.duration_since(agent.state.since()).as_secs());
     let (mark, label) = match &agent.state {
+        s @ AgentState::Waiting { .. } if !s.is_blocked() => (
+            style.paint("2;33", "●"),
+            format!("{} · {ago}", t.state_done),
+        ),
         AgentState::Waiting { .. } => (
             style.paint("33", "●"),
             style.paint("33", &format!("{} · {ago}", t.state_waiting)),
@@ -117,7 +121,9 @@ fn render_project(
     };
     let _ = writeln!(out, "{mark} {}  {label}{agents}", style.paint("1", &name));
 
-    if let AgentState::Waiting { text, .. } = &agent.state {
+    if let AgentState::Waiting { text, .. } = &agent.state
+        && agent.state.is_blocked()
+    {
         let _ = writeln!(out, "  {}", style.paint("33", &truncate_chars(text, 72)));
     }
     let (done, total) = agent.progress();

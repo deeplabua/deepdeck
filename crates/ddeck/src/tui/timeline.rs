@@ -1,8 +1,9 @@
 //! The Timeline screen (mock-up B): today's events from every project, newest
 //! first — "what were we talking about 15 minutes ago". Pure layout.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use deepdeck_core::event::{REASON_PERMISSION, REASON_QUESTION};
 use deepdeck_core::{Event, EventBody, NoteType, ProjectId, ProjectMeta, TaskStatus};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -77,6 +78,9 @@ pub fn layout_timeline(
             .collect();
         // Sessions whose next recap answers a retracted prompt.
         let mut hide_recap: HashMap<&str, bool> = HashMap::new();
+        // Sessions with an open question: Claude Code repeats it a few seconds
+        // later as a "needs your permission" notification.
+        let mut asking: HashSet<&str> = HashSet::new();
         for e in *events {
             let session = e.session.as_deref().unwrap_or("");
             let shown = e.ts.to_zoned(tz.clone()).date() == today;
@@ -116,8 +120,20 @@ pub fn layout_timeline(
                 {
                     None
                 }
-                EventBody::AgentWaiting { text, .. } => {
+                EventBody::AgentWaiting { reason, .. }
+                    if reason.as_deref() == Some(REASON_PERMISSION) && asking.remove(session) =>
+                {
+                    None
+                }
+                EventBody::AgentWaiting { text, reason } => {
+                    if reason.as_deref() == Some(REASON_QUESTION) {
+                        asking.insert(session);
+                    }
                     Some(entry("●", th.waiting(), text.clone()))
+                }
+                EventBody::AgentResumed {} => {
+                    asking.remove(session);
+                    None
                 }
                 EventBody::AgentStopped { recap } => {
                     recap.clone().map(|r| entry("✓", th.done(), r))
@@ -470,6 +486,46 @@ mod tests {
                 .map(plain)
                 .collect();
         assert_eq!(empty, [format!(" {}", EN.tl_empty)]);
+    }
+
+    #[test]
+    fn a_question_is_listed_once() {
+        let waiting = |m, text: &str, reason: &str| {
+            ev(
+                at(10, m),
+                "a",
+                EventBody::AgentWaiting {
+                    text: text.into(),
+                    reason: Some(reason.into()),
+                },
+            )
+        };
+        let events = [
+            waiting(0, "Red or Blue?", REASON_QUESTION),
+            waiting(1, "Claude needs your permission", REASON_PERMISSION),
+            ev(at(10, 2), "a", EventBody::AgentResumed {}),
+            waiting(3, "Claude needs your permission", REASON_PERMISSION),
+        ];
+        let deck = ProjectMeta::for_root(Path::new("/p/DeepDeck"));
+        let lines: Vec<String> = layout_timeline(
+            &[(&deck, events.as_slice())],
+            at(10, 5),
+            &TimeZone::UTC,
+            60,
+            None,
+            &EN,
+            &Theme { color: false },
+        )
+        .iter()
+        .map(plain)
+        .collect();
+        assert_eq!(
+            lines,
+            [
+                " 10:03 DeepDeck ● Claude needs your permission",
+                " 10:00 DeepDeck ● Red or Blue?",
+            ]
+        );
     }
 
     #[test]

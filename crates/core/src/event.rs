@@ -121,10 +121,15 @@ pub enum EventBody {
     #[serde(rename = "agent.waiting")]
     AgentWaiting {
         text: String,
-        /// Claude Code `notification_type`, e.g. `permission_prompt`, `idle_prompt`.
+        /// Claude Code `notification_type`, e.g. `permission_prompt`, `idle_prompt`,
+        /// or [`REASON_QUESTION`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+
+    /// The user answered the agent's question: it is working again.
+    #[serde(rename = "agent.resumed")]
+    AgentResumed {},
 
     /// `Stop`: the agent finished its turn.
     #[serde(rename = "agent.stopped")]
@@ -187,6 +192,7 @@ impl EventBody {
             EventBody::RoadmapSet { .. } => "roadmap.set",
             EventBody::RoadmapStep { .. } => "roadmap.step",
             EventBody::AgentWaiting { .. } => "agent.waiting",
+            EventBody::AgentResumed {} => "agent.resumed",
             EventBody::AgentStopped { .. } => "agent.stopped",
             EventBody::AgentEnded { .. } => "agent.ended",
             EventBody::NoteAdd { .. } => "note.add",
@@ -242,6 +248,15 @@ pub enum NoteType {
     /// a command the agent may not run. Older readers skip these lines.
     Handoff,
 }
+
+/// `agent.waiting` reason for a question the agent asked with `AskUserQuestion`;
+/// the text is the question.
+pub const REASON_QUESTION: &str = "question";
+/// Claude Code sends this notification for permission requests and, a few
+/// seconds late and with the same text, for questions.
+pub const REASON_PERMISSION: &str = "permission_prompt";
+/// `AgentWaiting::reason` when the turn is over and nothing is blocked.
+pub const REASON_IDLE: &str = "idle_prompt";
 
 /// Session id used for agent CLI calls made outside a Claude Code session
 /// (no `CLAUDE_CODE_SESSION_ID`), e.g. by hand from a shell.

@@ -4,6 +4,32 @@ All notable changes to DeepDeck are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.8.0 — 2026-12-30
+
+### Added
+
+- When an agent asks you a question, the board shows the question itself instead of "Claude needs your
+  permission", and the project stops waiting as soon as you answer. This needs one new hook: run
+  `ddeck setup` after upgrading (the board reminds you).
+- Project names under the header: who is asking, who is working, who is done. Click a name to go there, click it
+  again to see only that project. From 100 columns on, the names stand in a column at the left instead.
+- `p` and a few letters go to a project by name.
+- `c` folds every project, and again unfolds them.
+
+### Changed
+
+- "Waiting for you" now means an agent that cannot go on without your answer (`?`). An agent that finished its
+  turn is `●` done: it shows its last answer, no longer counts as waiting and is not listed in the Inbox. The
+  header counts both; `ddeck status --short` counts only the first kind.
+- A project takes two lines until the cursor is in it: what it is about, and how many open notes it has. `↵` on
+  its name keeps it open. More than five open notes of one kind fold into "+ N more".
+- Key hints take a second row when they do not fit in one.
+
+### Fixed
+
+- A session cut off in the middle of its turn (a closed terminal) no longer keeps its project "working" while
+  other sessions go on.
+
 ## 0.7.3 — 2026-12-21
 
 ### Fixed

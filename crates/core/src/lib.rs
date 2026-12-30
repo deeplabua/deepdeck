@@ -17,6 +17,6 @@ pub use event::{Event, EventBody, NoteType, Source, TaskStatus};
 pub use fold::{Order, fold, fold_project};
 pub use hooks::{HookEvent, parse_hook};
 pub use model::{
-    AgentState, AgentView, Board, Note, ProjectView, SavedCommand, SessionSummary, Task,
+    AgentState, AgentView, Board, Note, ProjectView, SavedCommand, SessionSummary, Task, WaitKind,
 };
 pub use project::{ProjectId, ProjectMeta};

@@ -131,7 +131,7 @@ pub fn run(paths: &Paths, settings_path: &Path) -> Result<bool> {
         .into_iter()
         .find_map(|n| match n {
             crate::update::Notice::NewVersion(v, cmd) => Some((v, cmd)),
-            crate::update::Notice::Setup { .. } => None,
+            crate::update::Notice::Setup { .. } | crate::update::Notice::NewHooks => None,
         }) {
         Some((v, cmd)) => println!(
             "\n{}! {}",

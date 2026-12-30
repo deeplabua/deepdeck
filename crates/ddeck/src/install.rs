@@ -8,14 +8,24 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value, json};
 
 /// Hook events we subscribe to, with their matcher.
-pub const HOOK_EVENTS: [(&str, Option<&str>); 6] = [
+pub const HOOK_EVENTS: [(&str, Option<&str>); 7] = [
     ("SessionStart", None),
     ("UserPromptSubmit", None),
-    ("PostToolUse", Some("TaskCreate|TaskUpdate|TodoWrite")),
+    ("PreToolUse", Some("AskUserQuestion")),
+    (
+        "PostToolUse",
+        Some("TaskCreate|TaskUpdate|TodoWrite|AskUserQuestion"),
+    ),
     ("Notification", None),
     ("Stop", None),
     ("SessionEnd", None),
 ];
+
+/// Set up by an older version: some of our hooks are there, but not all.
+pub fn incomplete(settings: &Value) -> bool {
+    let hooks = installed(settings);
+    hooks.iter().any(|(_, c)| c.is_some()) && hooks.iter().any(|(_, c)| c.is_none())
+}
 
 /// Seconds Claude Code waits for our hook. It normally takes a few ms.
 const HOOK_TIMEOUT_SECS: u64 = 5;
@@ -363,11 +373,11 @@ mod tests {
                 .iter()
                 .filter(|(_, c)| c.as_deref() == Some(CMD))
                 .count(),
-            6
+            7
         );
         assert_eq!(
             s["hooks"]["PostToolUse"][0]["matcher"],
-            "TaskCreate|TaskUpdate|TodoWrite"
+            "TaskCreate|TaskUpdate|TodoWrite|AskUserQuestion"
         );
         assert!(s["hooks"]["Stop"][0].get("matcher").is_none());
     }
@@ -385,7 +395,26 @@ mod tests {
             s["hooks"]["Stop"][0]["hooks"][0]["command"],
             "herdr integration hook claude stop"
         );
-        assert_eq!(s["hooks"]["PreToolUse"], herdr()["hooks"]["PreToolUse"]);
+        assert_eq!(
+            s["hooks"]["PreToolUse"][0],
+            herdr()["hooks"]["PreToolUse"][0]
+        );
+        assert_eq!(s["hooks"]["PreToolUse"][1]["matcher"], "AskUserQuestion");
+    }
+
+    #[test]
+    fn setup_from_an_older_version_is_completed() {
+        let mut s = json!({});
+        assert!(!incomplete(&s));
+        merge(&mut s, CMD).unwrap();
+        let full = s.clone();
+        assert!(!incomplete(&s));
+        // As 0.7.3 left it.
+        s["hooks"].as_object_mut().unwrap().remove("PreToolUse");
+        s["hooks"]["PostToolUse"][0]["matcher"] = json!("TaskCreate|TaskUpdate|TodoWrite");
+        assert!(incomplete(&s));
+        assert!(merge(&mut s, CMD).unwrap());
+        assert_eq!(s, full);
     }
 
     #[test]

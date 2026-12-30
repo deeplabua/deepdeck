@@ -18,6 +18,9 @@ pub struct Selection {
     pub anchor: Pos,
     /// Where the pointer is now.
     pub head: Pos,
+    /// First column of the pane the drag began in: rows in between start here,
+    /// so the project column beside it is not copied along.
+    pub left: u16,
 }
 
 impl Selection {
@@ -25,6 +28,7 @@ impl Selection {
         Selection {
             anchor: pos,
             head: pos,
+            left: 0,
         }
     }
 
@@ -49,7 +53,7 @@ impl Selection {
         if row < first.1 || row > last.1 {
             return None;
         }
-        let start = if row == first.1 { first.0 } else { 0 };
+        let start = if row == first.1 { first.0 } else { 0 }.max(self.left);
         let end = if row == last.1 {
             last.0.saturating_add(1)
         } else {
@@ -126,17 +130,20 @@ mod tests {
         let sel = Selection {
             anchor: (2, 0),
             head: (6, 0),
+            left: 0,
         };
         assert_eq!(sel.text(&buf), "check");
         let back = Selection {
             anchor: (6, 0),
             head: (2, 0),
+            left: 0,
         };
         assert_eq!(back.text(&buf), "check");
         // Across rows: rest of the first, whole middle, start of the last.
         let multi = Selection {
             anchor: (9, 0),
             head: (3, 2),
+            left: 0,
         };
         assert_eq!(multi.text(&buf), "ok\ncargo test\nтрет");
         assert!(multi.contains(0, 1, 12));
@@ -151,6 +158,7 @@ mod tests {
         let sel = Selection {
             anchor: (0, 0),
             head: (5, 0),
+            left: 0,
         };
         assert_eq!(sel.text(&buf), "日本語");
     }
@@ -161,6 +169,7 @@ mod tests {
         Selection {
             anchor: (4, 0),
             head: (1, 1),
+            left: 0,
         }
         .highlight(&mut buf);
         let rev = |x, y| buf[(x, y)].modifier.contains(Modifier::REVERSED);

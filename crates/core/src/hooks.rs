@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use jiff::Timestamp;
 use serde_json::Value;
 
-use crate::event::{Event, EventBody, PlanItem, Source, TaskStatus};
+use crate::event::{Event, EventBody, PlanItem, REASON_QUESTION, Source, TaskStatus};
 
 /// Max characters of a user prompt kept in the log.
 pub const PROMPT_MAX_CHARS: usize = 200;
@@ -60,6 +60,7 @@ pub fn parse_hook(raw: &[u8], now: Timestamp) -> Result<Option<HookEvent>, HookE
             herdr_pane: None,
         }),
         "UserPromptSubmit" => str_field(obj, "prompt").and_then(parse_prompt),
+        "PreToolUse" => parse_question(&v),
         "PostToolUse" => parse_tool_use(&v),
         "Notification" => parse_notification(&v),
         // SubagentStop is deliberately ignored: only the main agent's turn matters.
@@ -98,10 +99,30 @@ fn parse_prompt(prompt: &str) -> Option<EventBody> {
     })
 }
 
+/// `AskUserQuestion` about to be shown: the agent waits for an answer.
+fn parse_question(v: &Value) -> Option<EventBody> {
+    if v["tool_name"].as_str()? != "AskUserQuestion" {
+        return None;
+    }
+    let questions: Vec<String> = v["tool_input"]["questions"]
+        .as_array()?
+        .iter()
+        .filter_map(|q| q["question"].as_str())
+        .map(collapse_ws)
+        .filter(|q| !q.is_empty())
+        .collect();
+    (!questions.is_empty()).then(|| EventBody::AgentWaiting {
+        text: truncate_chars(&questions.join(" · "), NOTIFICATION_MAX_CHARS),
+        reason: Some(REASON_QUESTION.to_owned()),
+    })
+}
+
 fn parse_tool_use(v: &Value) -> Option<EventBody> {
     let input = &v["tool_input"];
     let response = &v["tool_response"];
     match v["tool_name"].as_str()? {
+        // The answer itself is not logged.
+        "AskUserQuestion" => Some(EventBody::AgentResumed {}),
         "TaskCreate" => {
             // The id is assigned by Claude Code and only present in the response.
             let task_id =

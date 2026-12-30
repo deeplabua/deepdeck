@@ -40,6 +40,7 @@ pub const JA: Strings = Strings {
     kind_idea: "アイデア",
     kind_handoff: "あなたの番",
     input_hint: "tab プロジェクト · ↵ 保存 · esc キャンセル",
+    project: "プロジェクト",
     edit_label: "編集",
     copied: |how| format!("コピーしました · {how}"),
     sorted: |order| match order {
@@ -48,6 +49,7 @@ pub const JA: Strings = Strings {
     },
     notice: |n| match n {
         Notice::NewVersion(v, cmd) => format!("↑ DeepDeck {v} が出ました — {cmd}"),
+        Notice::NewHooks => "新しいフックがあります — ddeck setup を実行してください".to_owned(),
         Notice::Setup { installed: Some(v) } => format!(
             "エージェントの指示は v{v}、この ddeck は v{} — ddeck setup を実行してください",
             crate::setup::BLOCK_VERSION
@@ -62,6 +64,8 @@ pub const JA: Strings = Strings {
     keys: &[
         ("o", "エージェント"),
         ("y", "コピー"),
+        ("p", "プロジェクト"),
+        ("c", "折りたたむ"),
         ("/", "検索"),
         ("s", "並び順"),
         ("f", "絞り込み"),
@@ -130,7 +134,7 @@ pub const JA: Strings = Strings {
         "実行:  ddeck setup --dry-run   — 変更内容を確認",
         "       ddeck setup             — 変更を適用",
         "",
-        "~/.claude/settings.json に 6 つのフックを、~/.claude/CLAUDE.md に",
+        "~/.claude/settings.json に 7 つのフックを、~/.claude/CLAUDE.md に",
         "短いブロックを追加し、エージェントが計画を投稿するようにします。",
         "先にバックアップを作成し、他のフックやテキストは変更しません。",
     ],

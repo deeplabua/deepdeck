@@ -40,6 +40,7 @@ pub const UK: Strings = Strings {
     kind_idea: "ідея",
     kind_handoff: "за вами",
     input_hint: "tab проєкт · ↵ зберегти · esc скасувати",
+    project: "проєкт",
     edit_label: "редагування",
     copied: |how| format!("скопійовано · {how}"),
     sorted: |order| match order {
@@ -48,6 +49,7 @@ pub const UK: Strings = Strings {
     },
     notice: |n| match n {
         Notice::NewVersion(v, cmd) => format!("↑ Вийшов DeepDeck {v} — {cmd}"),
+        Notice::NewHooks => "є нові хуки — запустіть ddeck setup".to_owned(),
         Notice::Setup { installed: Some(v) } => format!(
             "інструкції агентів v{v}, цей ddeck знає v{} — запустіть ddeck setup",
             crate::setup::BLOCK_VERSION
@@ -62,6 +64,8 @@ pub const UK: Strings = Strings {
     keys: &[
         ("o", "агент"),
         ("y", "копія"),
+        ("p", "проєкт"),
+        ("c", "згорнути"),
         ("/", "пошук"),
         ("s", "порядок"),
         ("f", "фільтр"),
@@ -136,7 +140,7 @@ pub const UK: Strings = Strings {
         "Запустіть:  ddeck setup --dry-run   — переглянути зміни",
         "            ddeck setup             — застосувати їх",
         "",
-        "Додасть шість хуків у ~/.claude/settings.json і короткий",
+        "Додасть сім хуків у ~/.claude/settings.json і короткий",
         "блок у ~/.claude/CLAUDE.md, щоб агенти публікували плани.",
         "Спершу резервні копії; чужі хуки й текст не змінюються.",
     ],

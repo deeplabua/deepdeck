@@ -10,6 +10,8 @@ use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 
+use ratatui::layout::{Position, Rect};
+
 use super::input::{InputLine, InputOutcome};
 use super::projects::Item;
 use super::select::Selection;
@@ -72,6 +74,16 @@ pub struct App {
     pub notices: Vec<crate::update::Notice>,
     /// Screen row of the first notice, from the last draw (clicks copy its command).
     pub notice_top: u16,
+    /// `p`: the letters typed so far to find a project by name.
+    pub jump: Option<String>,
+    /// `c` folded every project; holds the ones that were kept open.
+    pub collapsed: Option<HashSet<Item>>,
+    /// Project names in the strip or the column, from the last draw (screen cells).
+    pub nav_hits: Vec<(Rect, ProjectId)>,
+    /// Just went to a project by name: the next draw puts it at the top.
+    pub to_top: bool,
+    /// First column of the screen's body: right of the project column, if any.
+    pub body_left: u16,
     /// The search screen (`/`), over whatever screen was open.
     pub search: Option<super::search::Search>,
 }
@@ -99,6 +111,11 @@ impl App {
             order: Order::default(),
             notices: Vec::new(),
             notice_top: u16::MAX,
+            jump: None,
+            collapsed: None,
+            nav_hits: Vec::new(),
+            to_top: false,
+            body_left: 0,
             search: None,
         }
     }
@@ -154,7 +171,59 @@ impl App {
         self.scroll = 0;
     }
 
-    fn selected_project(&self) -> Option<ProjectId> {
+    /// Show this project: the cursor on its name, on the Projects screen.
+    fn go_to(&mut self, id: ProjectId) {
+        self.screen = Screen::Projects;
+        if self.only.is_some() {
+            self.only = Some(id.clone());
+        }
+        self.selected = Some(Item::Project(id));
+        self.to_top = true;
+    }
+
+    /// `c`: fold every project, or back to how it was.
+    fn toggle_collapsed(&mut self) {
+        match self.collapsed.take() {
+            Some(kept) => self.open.extend(kept),
+            None => {
+                let (projects, rest) = std::mem::take(&mut self.open)
+                    .into_iter()
+                    .partition(|i| matches!(i, Item::Project(_)));
+                self.open = rest;
+                self.collapsed = Some(projects);
+                // The line under the cursor folds away with the rest.
+                self.selected = self.selected_project().map(Item::Project);
+            }
+        }
+    }
+
+    /// The project the letters typed after `p` lead to.
+    pub fn jump_target(&self) -> Option<ProjectId> {
+        let typed = self.jump.as_ref().filter(|s| !s.trim().is_empty())?;
+        super::nav::matches(&self.board, typed).into_iter().next()
+    }
+
+    fn jump_key(&mut self, key: KeyEvent) {
+        let Some(typed) = &mut self.jump else {
+            return;
+        };
+        match key.code {
+            KeyCode::Char(c) => typed.push(c),
+            KeyCode::Backspace => {
+                typed.pop();
+            }
+            KeyCode::Enter => {
+                if let Some(id) = self.jump_target() {
+                    self.go_to(id);
+                }
+                self.jump = None;
+            }
+            KeyCode::Esc => self.jump = None,
+            _ => {}
+        }
+    }
+
+    pub fn selected_project(&self) -> Option<ProjectId> {
         self.selected
             .as_ref()
             .map(|i| i.project().clone())
@@ -205,7 +274,7 @@ impl App {
                     self.search = None;
                     self.screen = Screen::Projects;
                     self.only = None;
-                    self.selected = Some(Item::Project(id));
+                    self.go_to(id);
                     None
                 }
                 Outcome::Focus(i) => self.focus_group(i),
@@ -246,6 +315,11 @@ impl App {
             };
         }
 
+        if self.jump.is_some() {
+            self.jump_key(key);
+            return None;
+        }
+
         match key.code {
             KeyCode::Char('q') => return Some(Effect::Quit),
             KeyCode::Char('1') => self.screen = Screen::Projects,
@@ -266,6 +340,8 @@ impl App {
                 }
             }
             KeyCode::Char('f') => self.toggle_only(),
+            KeyCode::Char('p') => self.jump = Some(String::new()),
+            KeyCode::Char('c') if self.screen == Screen::Projects => self.toggle_collapsed(),
             KeyCode::Char('/') => self.search = Some(super::search::Search::new()),
             KeyCode::Char('u') if !self.notices.is_empty() => {
                 return Some(Effect::Copy(crate::update::command(&self.notices[0])));
@@ -324,6 +400,7 @@ impl App {
         if self.input.is_some() || self.search.is_some() {
             return None;
         }
+        self.jump = None;
         match ev.kind {
             MouseEventKind::ScrollDown if self.screen == Screen::Timeline => {
                 self.timeline_scroll += 3
@@ -343,8 +420,24 @@ impl App {
                     self.drag = None;
                     return None;
                 }
+                let pos = Position::new(ev.column, ev.row);
+                if let Some((_, id)) = self.nav_hits.iter().find(|(r, _)| r.contains(pos)) {
+                    // A second click on the same name: only this project.
+                    let id = id.clone();
+                    self.drag = None;
+                    if self.selected == Some(Item::Project(id.clone())) {
+                        self.toggle_only();
+                    } else {
+                        self.go_to(id);
+                    }
+                    return None;
+                }
                 // Click or the start of a selection: decided on release.
-                self.drag = Some(Selection::at((ev.column, ev.row)));
+                let mut sel = Selection::at((ev.column, ev.row));
+                if ev.row >= self.body_top && ev.column >= self.body_left {
+                    sel.left = self.body_left;
+                }
+                self.drag = Some(sel);
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 if let Some(sel) = &mut self.drag {
@@ -364,6 +457,9 @@ impl App {
                     .and_then(|i| self.notices.get(usize::from(i)))
                 {
                     return Some(Effect::Copy(crate::update::command(n)));
+                }
+                if ev.column < self.body_left {
+                    return None;
                 }
                 return self.click(ev.row);
             }
@@ -790,6 +886,7 @@ mod tests {
         let sel = Selection {
             anchor: (2, 4),
             head: (9, 5),
+            left: 0,
         };
         assert_eq!(app.handle_mouse(up(9, 5)), Some(Effect::CopySelection(sel)));
         assert!(app.open.contains(&note));
@@ -816,6 +913,74 @@ mod tests {
         assert_eq!(app.screen, Screen::Inbox);
         app.handle_mouse(ev(MouseEventKind::ScrollUp, 0, 3));
         assert_eq!(app.selected, Some(Item::Project(id)));
+    }
+
+    #[test]
+    fn p_and_letters_go_to_a_project() {
+        let note = |id: &str| {
+            Event::new(
+                now(),
+                Source::User,
+                None,
+                EventBody::NoteAdd {
+                    id: id.into(),
+                    note_type: NoteType::Idea,
+                    text: "x".into(),
+                    run: None,
+                },
+            )
+        };
+        let a = ProjectMeta::for_root(Path::new("/p/DeepDeck"));
+        let b = ProjectMeta::for_root(Path::new("/p/Staggr"));
+        let board = fold([(a.clone(), vec![note("1")]), (b.clone(), vec![note("2")])]);
+        let mut app = App::new(board, true);
+        app.handle_key(key('3'), now());
+        app.handle_key(key('p'), now());
+        assert_eq!(app.jump_target(), None, "nothing typed yet");
+        // 'q' while typing is a letter.
+        for c in "sq".chars() {
+            assert_eq!(app.handle_key(key(c), now()), None);
+        }
+        assert_eq!(app.jump_target(), None);
+        app.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE), now());
+        app.handle_key(enter(), now());
+        assert_eq!(app.selected, Some(Item::Project(b.id.clone())));
+        assert!(app.to_top, "shown from its first line");
+        assert_eq!((app.screen, app.jump.clone()), (Screen::Projects, None));
+
+        // The strip: a click goes there, a second one leaves only that project.
+        app.nav_hits = vec![(Rect::new(0, 1, 10, 1), a.id.clone())];
+        let down = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_mouse(down);
+        assert_eq!(app.selected, Some(Item::Project(a.id.clone())));
+        assert_eq!(app.only, None);
+        app.handle_mouse(down);
+        assert_eq!(app.only, Some(a.id));
+        // Narrowed to one project, `p` switches to another.
+        app.handle_key(key('p'), now());
+        app.handle_key(key('s'), now());
+        app.handle_key(enter(), now());
+        assert_eq!(app.only, Some(b.id));
+    }
+
+    #[test]
+    fn c_folds_everything_and_back() {
+        let (mut app, id) = app();
+        let project = Item::Project(id.clone());
+        let note = Item::Note(id, "n1".into());
+        app.open = [project.clone(), note.clone()].into();
+        app.selected = Some(note.clone());
+        app.handle_key(key('c'), now());
+        assert!(app.collapsed.is_some() && !app.open.contains(&project));
+        assert_eq!(app.selected, Some(project.clone()));
+        app.handle_key(key('c'), now());
+        assert!(app.collapsed.is_none());
+        assert_eq!(app.open, [project, note].into());
     }
 
     #[test]

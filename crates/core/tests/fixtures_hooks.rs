@@ -64,6 +64,18 @@ fn permission_and_idle_notifications_mean_waiting() {
 }
 
 #[test]
+fn a_question_waits_until_it_is_answered() {
+    assert_eq!(
+        body("pre_tool_use_ask.json"),
+        EventBody::AgentWaiting {
+            text: "Which color do you want: Red or Blue?".into(),
+            reason: Some("question".into())
+        }
+    );
+    assert_eq!(body("post_tool_use_ask.json"), EventBody::AgentResumed {});
+}
+
+#[test]
 fn stop_recap_comes_from_last_assistant_message() {
     assert_eq!(
         body("stop.json"),

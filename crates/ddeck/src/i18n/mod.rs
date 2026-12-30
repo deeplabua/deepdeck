@@ -280,6 +280,8 @@ pub struct Strings {
     pub kind_idea: &'static str,
     pub kind_handoff: &'static str,
     pub input_hint: &'static str,
+    /// Prompt after `p`: "project: sta → Staggr".
+    pub project: &'static str,
     pub edit_label: &'static str,
     /// After `y`: "copied · pbcopy".
     pub copied: fn(&str) -> String,

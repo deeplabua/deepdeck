@@ -52,6 +52,7 @@ pub const FR: Strings = Strings {
     kind_idea: "idée",
     kind_handoff: "à vous",
     input_hint: "tab projet · ↵ enregistrer · échap annuler",
+    project: "projet",
     edit_label: "modifier",
     copied: |how| format!("copié · {how}"),
     sorted: |order| match order {
@@ -60,6 +61,7 @@ pub const FR: Strings = Strings {
     },
     notice: |n| match n {
         Notice::NewVersion(v, cmd) => format!("↑ DeepDeck {v} est sorti — {cmd}"),
+        Notice::NewHooks => "de nouveaux hooks sont disponibles — lancez ddeck setup".to_owned(),
         Notice::Setup { installed: Some(v) } => format!(
             "les instructions des agents sont en v{v}, ce ddeck connaît la v{} — lancez ddeck setup",
             crate::setup::BLOCK_VERSION
@@ -74,6 +76,8 @@ pub const FR: Strings = Strings {
     keys: &[
         ("o", "agent"),
         ("y", "copier"),
+        ("p", "projet"),
+        ("c", "replier"),
         ("/", "chercher"),
         ("s", "tri"),
         ("f", "filtre"),
@@ -160,7 +164,7 @@ pub const FR: Strings = Strings {
         "Lancez :  ddeck setup --dry-run   — voir les changements",
         "          ddeck setup             — les appliquer",
         "",
-        "Ajoute six hooks à ~/.claude/settings.json et un court bloc",
+        "Ajoute sept hooks à ~/.claude/settings.json et un court bloc",
         "à ~/.claude/CLAUDE.md pour que les agents publient leurs plans.",
         "Sauvegardes d’abord ; les autres hooks et textes restent intacts.",
     ],

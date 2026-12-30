@@ -13,6 +13,8 @@ use ratatui::style::Style;
 use super::text::{fit, row, wrap};
 use super::theme::Theme;
 
+/// Open notes of one kind shown before the rest fold into "+ N more".
+pub const MAX_OPEN_NOTES: usize = 5;
 /// Completed tasks beyond this many are folded into "+ N done".
 pub const MAX_DONE_SHOWN: usize = 5;
 /// Done notes shown under the open ones; the rest fold into "+ N done".
@@ -60,6 +62,27 @@ pub struct View<'a> {
     pub selected: Option<&'a Item>,
     /// Open items: full text wrapped; for a project — all completed tasks.
     pub open: &'a HashSet<Item>,
+    /// `c`: every project is two lines, also the selected one.
+    pub collapsed: bool,
+}
+
+impl View<'_> {
+    /// Projects show in full while the cursor is in them or `↵` keeps them open.
+    fn unfolded(&self, id: &ProjectId) -> bool {
+        self.open.contains(&Item::Project(id.clone()))
+            || !self.collapsed && self.selected.is_some_and(|i| i.project() == id)
+    }
+}
+
+/// Mark and colour of an agent's state.
+pub fn state_mark(state: &AgentState, th: &Theme) -> (&'static str, Style) {
+    match state {
+        s if s.is_blocked() => ("?", th.waiting()),
+        AgentState::Waiting { .. } => ("●", th.finished()),
+        AgentState::Working { .. } => ("◐", th.working()),
+        AgentState::Stopped { .. } => ("✓", th.done()),
+        AgentState::Idle { .. } | AgentState::Ended { .. } => ("○", th.dim()),
+    }
 }
 
 /// One selectable line: gutter, `prefix`, then `text` — cut with `…` and
@@ -173,11 +196,16 @@ pub fn layout_projects(
     let mut r = Rendered::default();
     let (quiet, busy): (Vec<&ProjectView>, Vec<&ProjectView>) =
         board.projects.iter().partition(|p| is_quiet(p));
-    for (i, p) in busy.into_iter().enumerate() {
-        if i > 0 {
+    // Two-line projects stand close together; a full one has air around it.
+    let single = busy.len() == 1 && !view.collapsed;
+    let mut above = None;
+    for p in busy {
+        let full = single || view.unfolded(&p.meta.id);
+        if above.is_some_and(|above| above || full) {
             r.lines.push(Line::default());
         }
-        project_block(&mut r, p, now, width, view, t, th);
+        project_block(&mut r, p, now, width, view, full, t, th);
+        above = Some(full);
     }
     if !quiet.is_empty() {
         if !r.lines.is_empty() {
@@ -200,7 +228,7 @@ pub fn layout_projects(
 
 /// Nothing to show but a name: no plan, no conversation, no notes, no summary
 /// of a past session, nobody working or waiting. Such projects share one line at the bottom.
-fn is_quiet(p: &ProjectView) -> bool {
+pub fn is_quiet(p: &ProjectView) -> bool {
     p.notes.is_empty()
         && p.roadmap.is_empty()
         && p.last_summary.is_none()
@@ -223,7 +251,8 @@ fn resting_line<'a>(
     let resting = matches!(
         agent.state,
         AgentState::Stopped { .. } | AgentState::Idle { .. } | AgentState::Ended { .. }
-    );
+    ) || matches!(agent.state, AgentState::Waiting { .. })
+        && !agent.state.is_blocked();
     let previous = p
         .last_summary
         .as_ref()
@@ -283,12 +312,70 @@ pub fn gutter(selected: bool, th: &Theme) -> Span<'static> {
     }
 }
 
+/// The second line of a folded project: what it is about right now, and how
+/// many open notes of each kind it holds.
+fn folded_line(r: &mut Rendered, p: &ProjectView, width: usize, t: &Strings, th: &Theme) {
+    let agent = p.headline();
+    let (text, style) = match agent {
+        Some(a) => match &a.state {
+            AgentState::Waiting { text, .. } if a.state.is_blocked() => {
+                (text.clone(), th.waiting())
+            }
+            _ => {
+                let (done, total) = a.progress();
+                let step = a
+                    .current_task()
+                    .filter(|_| matches!(a.state, AgentState::Working { .. }))
+                    .map(|task| format!("{done}/{total} {}", task.subject));
+                let said = || resting_line(p, a, t).map(|(_, text)| text.to_owned());
+                let asked = || a.last_prompt.as_ref().map(|s| format!("{} {s}", t.you));
+                let text = step.or_else(said).or_else(asked).unwrap_or_default();
+                (text, th.dim())
+            }
+        },
+        None => (String::new(), th.dim()),
+    };
+    let mut counts = Vec::new();
+    for (note_type, mark, style) in [
+        (NoteType::Handoff, "→", th.waiting()),
+        (NoteType::Question, "?", th.question()),
+        (NoteType::Idea, "◆", th.idea()),
+        (NoteType::Task, "○", th.dim()),
+    ] {
+        let n = p.notes.iter().filter(|n| n.note_type == note_type).count();
+        if n > 0 {
+            counts.push(Span::styled(format!(" {mark}"), style));
+            counts.push(Span::styled(n.to_string(), th.dim()));
+        }
+    }
+    if text.is_empty() && counts.is_empty() {
+        return;
+    }
+    let counts_w: usize = counts.iter().map(|s| super::text::width(&s.content)).sum();
+    // Too narrow for both: the text says more than the numbers.
+    if counts_w + 3 + super::text::MIN_TEXT > width {
+        counts.clear();
+    }
+    let counts_w: usize = counts.iter().map(|s| super::text::width(&s.content)).sum();
+    let room = width.saturating_sub(3 + counts_w);
+    let text = fit(&text, room);
+    let gap = room.saturating_sub(super::text::width(&text));
+    let mut spans = vec![Span::raw("   "), Span::styled(text, style)];
+    if !counts.is_empty() {
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.extend(counts);
+    }
+    r.lines.push(Line::from(spans));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn project_block(
     r: &mut Rendered,
     p: &ProjectView,
     now: Timestamp,
     width: usize,
     view: &View<'_>,
+    full_view: bool,
     t: &Strings,
     th: &Theme,
 ) {
@@ -300,16 +387,15 @@ fn project_block(
     let agent = p.headline();
 
     // ── header: mark, name, state · time ──
-    let (mark, state_style, word, since) = match agent.map(|a| &a.state) {
-        Some(AgentState::Waiting { since, .. }) => {
-            ("●", th.waiting(), t.state_waiting, Some(*since))
-        }
-        Some(AgentState::Working { since }) => ("◐", th.working(), t.state_working, Some(*since)),
-        Some(AgentState::Stopped { at }) => ("✓", th.done(), t.state_done, Some(*at)),
-        Some(AgentState::Idle { since }) => ("○", th.dim(), t.state_idle, Some(*since)),
-        Some(AgentState::Ended { at }) => ("○", th.dim(), t.state_ended, Some(*at)),
-        None => ("○", th.dim(), "", p.last_activity),
-    };
+    let (mark, state_style) = agent.map_or(("○", th.dim()), |a| state_mark(&a.state, th));
+    let word = agent.map_or("", |a| match &a.state {
+        s if s.is_blocked() => t.state_waiting,
+        AgentState::Working { .. } => t.state_working,
+        AgentState::Waiting { .. } | AgentState::Stopped { .. } => t.state_done,
+        AgentState::Idle { .. } => t.state_idle,
+        AgentState::Ended { .. } => t.state_ended,
+    });
+    let since = agent.map(|a| a.state.since()).or(p.last_activity);
     let ago_text = since.map(ago).unwrap_or_default();
     let full = if word.is_empty() {
         ago_text.clone()
@@ -342,9 +428,16 @@ fn project_block(
         width,
     ));
 
+    if !full_view {
+        folded_line(r, p, width, t, th);
+        return;
+    }
+
     if let Some(agent) = agent {
         // ── what the agent is asking ──
-        if let AgentState::Waiting { text, .. } = &agent.state {
+        if let AgentState::Waiting { text, .. } = &agent.state
+            && agent.state.is_blocked()
+        {
             let item = Item::Waiting(p.meta.id.clone());
             let sel = view.selected == Some(&item);
             let open = view.open.contains(&item);
@@ -532,7 +625,10 @@ fn project_block(
             Some(Span::styled(format!("{}/{total}", done.len()), th.dim())),
             width,
         ));
-        for n in open {
+        let fold =
+            open.len() > MAX_OPEN_NOTES && !view.open.contains(&Item::Project(p.meta.id.clone()));
+        let shown = if fold { MAX_OPEN_NOTES } else { open.len() };
+        for n in &open[..shown] {
             item_lines(
                 r,
                 Item::Note(p.meta.id.clone(), n.id.clone()),
@@ -547,6 +643,10 @@ fn project_block(
             if let Some(run) = &n.run {
                 run_line(r, 7, run, th, width);
             }
+        }
+        if fold {
+            let more = (t.more)(open.len() - shown);
+            fold_line(r, &p.meta.id, &more, th.dim(), width);
         }
         // Done notes stay, dimmed and reopenable with ␣; the oldest fold away.
         let fold =
@@ -730,6 +830,7 @@ mod tests {
         let view = View {
             selected,
             open: &open,
+            collapsed: false,
         };
         let r = layout_projects(board, at(4), w, &view, &EN, &Theme { color: false });
         (r.lines.iter().map(plain).collect(), r)
@@ -768,7 +869,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "▌● DeepVault                            waiting for you · 2m",
+                "▌? DeepVault                            waiting for you · 2m",
                 "    Claude needs your permission to use Bash               ",
                 "   plan                                                  1/3",
                 "     ✓ Парсер 1PUX",
@@ -781,12 +882,11 @@ mod tests {
                 "     ◆ экспорт в CSV",
                 "",
                 " ✓ DeepSnap                                       done · now",
-                "   you: fix the tray icon",
-                "   recap: Tray icon fixed. Next: release notes.",
+                "   Tray icon fixed. Next: release notes.",
             ]
         );
-        // Every line that can be cut is reachable: DeepVault 8 items, DeepSnap 3.
-        assert_eq!(r.items.len(), 11);
+        // Every line that can be cut is reachable: DeepVault 8 items, the folded DeepSnap 1.
+        assert_eq!(r.items.len(), 9);
         let first_note = r
             .items
             .iter()
@@ -798,9 +898,11 @@ mod tests {
 
     #[test]
     fn narrow_panel_cuts_with_ellipsis() {
-        let (lines, _) = render(&board(), 30, None);
+        let b = board();
+        let vault = Item::Waiting(b.projects[0].meta.id.clone());
+        let (lines, _) = render(&b, 30, Some(&vault));
         assert!(lines.iter().all(|l| width(l) <= 30), "{lines:#?}");
-        assert_eq!(lines[0], " ● DeepVault                2m");
+        assert_eq!(lines[0], " ? DeepVault                2m");
         assert_eq!(lines[5], "     ○ UI прогресса импорта с…");
     }
 
@@ -840,6 +942,7 @@ mod tests {
         let view = View {
             selected: Some(&long),
             open: &open,
+            collapsed: false,
         };
         let r = layout_projects(&b, at(4), 30, &view, &EN, &Theme { color: false });
         let lines: Vec<String> = r.lines.iter().map(plain).collect();
@@ -862,8 +965,8 @@ mod tests {
             .iter()
             .map(|(i, _)| std::mem::discriminant(i))
             .collect();
-        // DeepVault: project, waiting, 3 tasks, prompt, 2 notes; DeepSnap: project, prompt, recap.
-        assert_eq!(kinds.len(), 1 + 1 + 3 + 1 + 2 + 1 + 1 + 1);
+        // DeepVault: project, waiting, 3 tasks, prompt, 2 notes; DeepSnap is folded.
+        assert_eq!(kinds.len(), 1 + 1 + 3 + 1 + 2 + 1);
     }
 
     #[test]
@@ -1121,10 +1224,92 @@ mod tests {
             &View {
                 selected: None,
                 open: &open,
+                collapsed: false,
             },
             &EN,
             &Theme { color: false },
         );
         assert_eq!(r.lines.len(), 1 + 1 + 8);
+    }
+
+    #[test]
+    fn projects_fold_to_two_lines_away_from_the_cursor() {
+        let b = board();
+        let text = |selected: Option<&Item>, open: &HashSet<Item>, collapsed| {
+            let view = View {
+                selected,
+                open,
+                collapsed,
+            };
+            let r = layout_projects(&b, at(4), 60, &view, &EN, &Theme { color: false });
+            r.lines.iter().map(plain).collect::<Vec<_>>()
+        };
+        let vault = Item::Project(b.projects[0].meta.id.clone());
+        let snap = Item::Project(b.projects[1].meta.id.clone());
+        let none = HashSet::new();
+        assert_eq!(
+            text(None, &none, false),
+            [
+                " ? DeepVault                            waiting for you · 2m",
+                "   Claude needs your permission to use Bash            ?1 ◆1",
+                " ✓ DeepSnap                                       done · now",
+                "   Tray icon fixed. Next: release notes.",
+            ]
+        );
+        // The cursor unfolds its project; `c` keeps even that one folded.
+        assert_eq!(text(Some(&snap), &none, false).len(), 2 + 1 + 3);
+        assert_eq!(text(Some(&vault), &none, true).len(), 4);
+        // Kept open with `↵`: open wherever the cursor is, also after `c`.
+        let kept: HashSet<_> = [snap].into();
+        assert_eq!(text(None, &kept, false).len(), 2 + 1 + 3);
+        assert_eq!(text(Some(&vault), &kept, true).len(), 2 + 1 + 3);
+    }
+
+    #[test]
+    fn a_finished_agent_shows_its_recap_not_the_notification() {
+        let wait = |reason: &str| EventBody::AgentWaiting {
+            text: "Claude is waiting for your input".into(),
+            reason: Some(reason.into()),
+        };
+        let events = vec![
+            claude(0, EventBody::UserPrompt { text: "go".into() }),
+            claude(
+                1,
+                EventBody::AgentStopped {
+                    recap: Some("All green.".into()),
+                },
+            ),
+            claude(2, wait("idle_prompt")),
+        ];
+        let b = fold([(ProjectMeta::for_root(Path::new("/p/x")), events)]);
+        let (lines, _) = render(&b, 40, None);
+        assert_eq!(
+            lines,
+            [
+                " ● x                           done · 2m",
+                "   you: go",
+                "   recap: All green.",
+            ]
+        );
+    }
+
+    #[test]
+    fn many_open_notes_fold_until_the_project_is_opened() {
+        let notes = (0..8)
+            .map(|i| note(i, &format!("n{i}"), NoteType::Idea, &format!("idea {i}")))
+            .collect();
+        let b = fold([(ProjectMeta::for_root(Path::new("/p/x")), notes)]);
+        let (lines, r) = render(&b, 40, None);
+        assert_eq!(lines.last().unwrap().trim(), "+ 3 more");
+        let project = Item::Project(b.projects[0].meta.id.clone());
+        assert_eq!(r.fold_rows, [(lines.len() - 1, project.clone())]);
+        let open: HashSet<_> = [project].into();
+        let view = View {
+            selected: None,
+            open: &open,
+            collapsed: false,
+        };
+        let r = layout_projects(&b, at(9), 40, &view, &EN, &Theme { color: false });
+        assert_eq!(r.lines.len(), 2 + 8);
     }
 }

@@ -1,8 +1,8 @@
 //! Events → board. Pure functions; the only input is the log.
 
-use crate::event::{Event, EventBody, TaskStatus};
+use crate::event::{Event, EventBody, REASON_IDLE, REASON_PERMISSION, REASON_QUESTION, TaskStatus};
 use crate::model::{
-    AgentState, AgentView, Board, Note, ProjectView, SavedCommand, SessionSummary, Task,
+    AgentState, AgentView, Board, Note, ProjectView, SavedCommand, SessionSummary, Task, WaitKind,
 };
 use crate::project::ProjectMeta;
 
@@ -242,14 +242,30 @@ fn apply_agent(agent: &mut AgentView, body: &EventBody, e: &Event) {
                 .collect();
             resume(agent, ts);
         }
-        EventBody::AgentWaiting { text, .. } => {
-            if !matches!(agent.state, AgentState::Ended { .. }) {
+        EventBody::AgentWaiting { text, reason } => {
+            let reason = reason.as_deref();
+            // Claude Code's notification about a question already on the board.
+            let repeat = reason == Some(REASON_PERMISSION)
+                && matches!(
+                    agent.state,
+                    AgentState::Waiting {
+                        kind: WaitKind::Question,
+                        ..
+                    }
+                );
+            if !repeat && !matches!(agent.state, AgentState::Ended { .. }) {
                 agent.state = AgentState::Waiting {
                     since: ts,
                     text: text.clone(),
+                    kind: match reason {
+                        Some(REASON_QUESTION) => WaitKind::Question,
+                        Some(REASON_IDLE) => WaitKind::Finished,
+                        _ => WaitKind::Permission,
+                    },
                 };
             }
         }
+        EventBody::AgentResumed {} => resume(agent, ts),
         EventBody::AgentStopped { recap } => {
             if recap.is_some() {
                 agent.last_recap = recap.clone();
@@ -429,6 +445,46 @@ mod tests {
         let events = vec![ev(0, "a", snap(&["a", "b", "c"])), ev(1, "a", snap(&["d"]))];
         let p = fold_project(meta("x"), &events);
         assert_eq!(p.agents[0].tasks.len(), 1);
+    }
+
+    #[test]
+    fn a_question_is_not_replaced_by_its_permission_notification() {
+        let waiting = |min, text: &str, reason: &str| {
+            ev(
+                min,
+                "a",
+                EventBody::AgentWaiting {
+                    text: text.into(),
+                    reason: Some(reason.into()),
+                },
+            )
+        };
+        let state = |events: &[Event]| fold_project(meta("x"), events).agents.remove(0).state;
+        let mut events = vec![
+            waiting(0, "Red or Blue?", REASON_QUESTION),
+            waiting(1, "Claude needs your permission", REASON_PERMISSION),
+        ];
+        let asked = AgentState::Waiting {
+            since: at(0),
+            text: "Red or Blue?".into(),
+            kind: WaitKind::Question,
+        };
+        assert_eq!(state(&events), asked);
+        events.push(ev(2, "a", EventBody::AgentResumed {}));
+        assert_eq!(state(&events), AgentState::Working { since: at(2) });
+        // A real permission request afterwards is shown.
+        events.push(waiting(
+            3,
+            "Claude needs your permission",
+            REASON_PERMISSION,
+        ));
+        assert!(matches!(
+            state(&events),
+            AgentState::Waiting {
+                kind: WaitKind::Permission,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -684,6 +740,48 @@ mod tests {
             .collect();
         assert_eq!(names, ["waiting", "working", "ended"]);
         assert_eq!(board.waiting_count(), 1);
+    }
+
+    #[test]
+    fn a_finished_agent_does_not_outrank_a_working_one() {
+        let wait = |min, session: &str, reason: &str| {
+            ev(
+                min,
+                session,
+                EventBody::AgentWaiting {
+                    text: "?".into(),
+                    reason: Some(reason.into()),
+                },
+            )
+        };
+        let mut events = vec![
+            ev(0, "busy", EventBody::UserPrompt { text: "go".into() }),
+            wait(1, "idle", REASON_IDLE),
+        ];
+        let p = fold_project(meta("x"), &events);
+        assert_eq!(p.headline().unwrap().session, "busy");
+        let board = Board::from_projects(vec![p]);
+        assert_eq!((board.waiting_count(), board.finished_count()), (0, 1));
+        // A question outranks both.
+        events.push(wait(2, "idle", REASON_QUESTION));
+        let p = fold_project(meta("x"), &events);
+        assert_eq!(p.headline().unwrap().session, "idle");
+        let board = Board::from_projects(vec![p]);
+        assert_eq!((board.waiting_count(), board.finished_count()), (1, 0));
+    }
+
+    #[test]
+    fn a_turn_cut_off_days_ago_does_not_speak_for_the_project() {
+        let day = 24 * 60;
+        let mut events = vec![
+            ev(0, "dead", EventBody::UserPrompt { text: "go".into() }),
+            ev(day, "new", EventBody::AgentStopped { recap: None }),
+        ];
+        let p = fold_project(meta("x"), &events);
+        assert_eq!(p.headline().unwrap().session, "dead", "a day is not enough");
+        events.push(ev(day + 1, "new", EventBody::AgentStopped { recap: None }));
+        let p = fold_project(meta("x"), &events);
+        assert_eq!(p.headline().unwrap().session, "new");
     }
 
     #[test]

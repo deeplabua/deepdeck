@@ -12,12 +12,21 @@ pub struct Board {
 }
 
 impl Board {
-    /// Number of agents blocked on the user, across all projects.
+    /// Number of agents that cannot go on without the user, across all projects.
     pub fn waiting_count(&self) -> usize {
         self.projects
             .iter()
             .flat_map(|p| &p.agents)
-            .filter(|a| matches!(a.state, AgentState::Waiting { .. }))
+            .filter(|a| a.state.is_blocked())
+            .count()
+    }
+
+    /// Number of agents that finished their turn and wait for a new task.
+    pub fn finished_count(&self) -> usize {
+        self.projects
+            .iter()
+            .flat_map(|p| &p.agents)
+            .filter(|a| matches!(a.state, AgentState::Waiting { .. }) && !a.state.is_blocked())
             .count()
     }
 }
@@ -29,6 +38,9 @@ pub struct SavedCommand {
     pub command: String,
     pub at: Timestamp,
 }
+
+/// A turn silent for this long, while the project went on, was cut off.
+const STALE_WORK: jiff::SignedDuration = jiff::SignedDuration::from_hours(24);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectView {
@@ -52,7 +64,15 @@ pub struct ProjectView {
 impl ProjectView {
     /// The state that represents the project as a whole: its most urgent agent.
     pub fn headline(&self) -> Option<&AgentView> {
-        self.agents.iter().min_by_key(|a| a.state.rank())
+        self.agents.iter().min_by_key(|a| {
+            // A terminal closed mid-turn leaves "working" behind for good: it
+            // must not speak for a project where others have worked since.
+            let stale = matches!(a.state, AgentState::Working { .. })
+                && self
+                    .last_activity
+                    .is_some_and(|t| t.duration_since(a.last_activity) > STALE_WORK);
+            if stale { u8::MAX } else { a.state.rank() }
+        })
     }
 }
 
@@ -98,6 +118,17 @@ impl AgentView {
     }
 }
 
+/// Why an agent waits for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitKind {
+    /// It asked a question: `text` is that question.
+    Question,
+    /// It needs a permission (or, from old Claude Code versions, an unnamed reason).
+    Permission,
+    /// Its turn is over and nothing is blocked.
+    Finished,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentState {
     /// Session started, nothing asked yet.
@@ -110,6 +141,7 @@ pub enum AgentState {
     Waiting {
         since: Timestamp,
         text: String,
+        kind: WaitKind,
     },
     Stopped {
         at: Timestamp,
@@ -120,12 +152,23 @@ pub enum AgentState {
 }
 
 impl AgentState {
+    /// The agent cannot go on until the user answers.
+    pub fn is_blocked(&self) -> bool {
+        matches!(
+            self,
+            AgentState::Waiting {
+                kind: WaitKind::Question | WaitKind::Permission,
+                ..
+            }
+        )
+    }
+
     /// Sort key: lower is more urgent.
     pub fn rank(&self) -> u8 {
         match self {
-            AgentState::Waiting { .. } => 0,
+            s if s.is_blocked() => 0,
             AgentState::Working { .. } => 1,
-            AgentState::Stopped { .. } | AgentState::Idle { .. } => 2,
+            AgentState::Waiting { .. } | AgentState::Stopped { .. } | AgentState::Idle { .. } => 2,
             AgentState::Ended { .. } => 3,
         }
     }

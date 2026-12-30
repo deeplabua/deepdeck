@@ -35,6 +35,10 @@ impl Theme {
             Style::new().add_modifier(Modifier::REVERSED)
         }
     }
+    /// Done and waiting for a new task: yellow, but not calling.
+    pub fn finished(&self) -> Style {
+        self.waiting().add_modifier(Modifier::DIM)
+    }
     pub fn working(&self) -> Style {
         self.fg(Color::Magenta)
     }
